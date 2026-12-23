@@ -1,0 +1,8 @@
+Cuatro Voces usa estas obras de terceros:
+- PDF.js (Mozilla), Apache License 2.0: https://github.com/mozilla/pdf.js
+- Mediabunny y @mediabunny/aac-encoder, Mozilla Public License 2.0: https://github.com/Vanilagy/mediabunny
+- El codificador AAC incluye partes de FFmpeg, LGPL 2.1 o posterior: https://ffmpeg.org
+- h264-mp4-encoder (Trevor Sundberg), con minih264 y mp4v2: https://github.com/TrevorSundberg/h264-mp4-encoder
+- Bravura (Steinberg), Alegreya y Alegreya Sans (Juan Pablo del Peral), SIL Open Font License 1.1
+- Salamander Grand Piano V3 (Alexander Holm), Creative Commons Attribution 3.0. Muestras recortadas y convertidas a mono.
+Los himnos incluidos aparecen como dominio público en las partituras de origen.

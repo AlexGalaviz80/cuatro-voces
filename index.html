@@ -1,0 +1,99 @@
+<!DOCTYPE html>
+<html lang="es" data-tema="crema">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Cuatro Voces</title>
+<meta name="description" content="Aprende tu voz: abre la partitura en PDF, separa las cuatro voces, escúchalas y comparte un video de cada una.">
+<meta name="theme-color" content="#e8dec6">
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="icon" href="icono-192.png">
+<link rel="apple-touch-icon" href="icono-192.png">
+<link rel="stylesheet" href="estilos.css">
+</head>
+<body>
+<div id="app">
+  <header>
+    <button id="bHimnos" class="titulo" aria-haspopup="dialog"><span id="tTitulo">Cuatro Voces</span><small id="tSub">Elegir himno</small></button>
+    <button id="bAbrir" class="bt lleno">Abrir PDF</button>
+    <button id="bTema" class="bt ico" aria-label="Cambiar a modo oscuro"></button>
+  </header>
+  <nav id="voces" role="tablist" aria-label="Voz"></nav>
+  <div id="marco"><main id="hoja" tabindex="-1"><div id="aviso" hidden></div><div id="score"></div></main></div>
+  <div id="barra">
+    <div id="linea"><input id="avance" type="range" min="0" max="1000" value="0" step="1" aria-label="Posición en el himno"><div id="lupa" role="group" aria-label="Tamaño de la partitura"><button id="zMenos" aria-label="Ver más partitura">−</button><output id="zN"></output><button id="zMas" aria-label="Notas más grandes">+</button></div></div>
+    <div id="mandos">
+      <button id="bInicio" class="bt ico" aria-label="Volver al inicio"></button>
+      <button id="bAtras" class="bt ico" aria-label="Regresar un compás"></button>
+      <button id="bPlay" aria-label="Tocar"></button>
+      <button id="bAdelante" class="bt ico" aria-label="Avanzar un compás"></button>
+      <button id="bNota" class="bt" title="Suena la nota con la que entras">Mi nota</button>
+      <button id="bPanel" class="bt" aria-expanded="false" aria-controls="panel">Ajustes</button>
+    </div>
+  </div>
+  <div id="editor" hidden></div>
+  <aside id="panel" aria-label="Ajustes de ensayo">
+    <div class="asa"><b>Ajustes</b><button id="bCerrar" class="bt ico" aria-label="Cerrar ajustes"></button></div>
+    <section>
+      <h2>Velocidad</h2>
+      <div class="fila"><button class="bt ico" id="vMenos" aria-label="Más lento">−</button><input id="vel" type="range" min="40" max="160" step="1" aria-label="Velocidad"><button class="bt ico" id="vMas" aria-label="Más rápido">+</button><output id="velN"></output></div>
+    </section>
+    <section>
+      <h2>Volumen</h2>
+      <div id="mezclas" class="seg"></div>
+      <div id="vols"></div>
+    </section>
+    <section id="secEstrofa">
+      <h2>Estrofa</h2>
+      <div id="estrofas" class="seg"></div>
+      <label class="sw"><input type="checkbox" id="cSeguir"><span>Seguir con la siguiente al terminar</span></label>
+    </section>
+    <section>
+      <h2>Ensayo</h2>
+      <label class="sw"><input type="checkbox" id="cConteo"><span>Contar antes de empezar</span></label>
+      <label class="sw"><input type="checkbox" id="cMetro"><span>Metrónomo</span></label>
+      <label class="sw"><input type="checkbox" id="cLoop"><span>Repetir un pasaje</span></label>
+      <div id="loopBox" class="fila" hidden>Del compás <input id="lA" type="number" min="0" aria-label="Primer compás"> al <input id="lB" type="number" min="0" aria-label="Último compás"></div>
+    </section>
+    <section>
+      <h2>Tono y sonido</h2>
+      <div class="fila"><span class="crece">Tono</span><button class="bt ico" id="tMenos" aria-label="Bajar medio tono">−</button><output id="tonoN"></output><button class="bt ico" id="tMas" aria-label="Subir medio tono">+</button></div>
+      <div class="fila"><span class="crece">Sonido</span><div id="timbres" class="seg corto"></div></div>
+    </section>
+    <section>
+      <h2>Color</h2>
+      <div id="temas" class="seg"></div>
+    </section>
+    <section>
+      <h2>Compartir</h2>
+      <button id="bVideo" class="bt ancho lleno">Crear video</button>
+      <button id="bPDF" class="bt ancho">Descargar PDF</button>
+    </section>
+    <section>
+      <h2>Este himno</h2>
+      <button id="bEditar" class="bt ancho">Corregir notas o letra</button>
+      <ul id="revisar"></ul>
+    </section>
+  </aside>
+</div>
+<dialog id="dHimnos"><form method="dialog"><header><h2>Himnos</h2><button class="bt ico" aria-label="Cerrar" data-x></button></header></form>
+  <ul id="lista"></ul>
+  <div class="pie"><button id="bAbrir2" class="bt lleno ancho">Abrir otra partitura</button>
+  <p>Lo que abres se queda guardado en este aparato y puedes usarlo de inmediato.</p><details><summary>Compartir mi lista con el coro</summary><p>Solo si quieres que otras personas vean estos himnos al abrir tu enlace: descarga <b>himnos.js</b> y súbelo a GitHub en lugar del anterior.</p><button id="bPublicar" class="bt ancho">Descargar himnos.js</button></details></div>
+</dialog>
+<dialog id="dVideo"><form method="dialog"><header><h2>Crear video</h2><button class="bt ico" aria-label="Cerrar" data-x></button></header></form><div id="cVideo"></div></dialog>
+<dialog id="dMsg"><div id="cMsg"></div></dialog>
+<div id="toast" role="status"></div>
+<div id="soltar" hidden><p>Suelta la partitura aquí</p></div>
+<input id="archivo" type="file" accept=".pdf,.json,application/pdf,application/json" hidden>
+<script src="lib/glifos.js"></script>
+<script src="lib/pdf.min.js"></script>
+<script src="lib/piano.js"></script>
+<script src="lector.js"></script>
+<script src="partitura.js"></script>
+<script src="audio.js"></script>
+<script src="video.js"></script>
+<script src="himnos.js"></script>
+<script src="app.js"></script>
+</body>
+</html>
