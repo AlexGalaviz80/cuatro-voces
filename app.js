@@ -77,7 +77,7 @@ async function extract(pdfjs, page) {
       const [x0, y0, x1, y1] = box(s.p), w = x1 - x0, h = y1 - y0;
       if (s.c) {
         const near = s.p.filter(p => p[0] < x0 + 1.2 || p[0] > x1 - 1.2).length;       // barra con esquinas redondas
-        if (near === s.p.length && w > 4.5) { const a = s.p.filter(p => p[0] < x0+1.2), b = s.p.filter(p => p[0] > x1-1.2), m = q => (Math.min(...q.map(p=>p[1]))+Math.max(...q.map(p=>p[1])))/2, t = q => Math.max(...q.map(p=>p[1]))-Math.min(...q.map(p=>p[1])); out.beams.push({ x0, x1, yl: m(a), yr: m(b), th: t(a) }); }
+        if (near === s.p.length && s.c >= 4 && w > 4.5) { const a = s.p.filter(p => p[0] < x0+1.2), b = s.p.filter(p => p[0] > x1-1.2), m = q => (Math.min(...q.map(p=>p[1]))+Math.max(...q.map(p=>p[1])))/2, t = q => Math.max(...q.map(p=>p[1]))-Math.min(...q.map(p=>p[1])); out.beams.push({ x0, x1, yl: m(a), yr: m(b), th: t(a) }); }
         else curve(s); continue;
       }
       if (h < 1.1 && w > 0.8 && w > h) out.h.push({ x0, x1, y: (y0+y1)/2, w: h });
@@ -138,12 +138,10 @@ async function extract(pdfjs, page) {
 
 /* ---------- 3. Pentagramas y sistemas ---------- */
 function findStaves(P) {
-  const rows = [];
-  for (const l of P.h.slice().sort((a, b) => a.y - b.y)) {
-    if (l.x1 - l.x0 < 8) continue;
-    const r = rows.find(r => Math.abs(r.y - l.y) < 0.4 && l.x0 < r.x1 + 3 && l.x1 > r.x0 - 3);
-    if (r) { r.x0 = Math.min(r.x0, l.x0); r.x1 = Math.max(r.x1, l.x1); } else rows.push({ ...l });
-  }
+  // las líneas pueden venir en trozos (MuseScore: uno por compás): agrupar por altura y unir de izquierda a derecha
+  const rows = [], byY = [];
+  for (const l of P.h.slice().sort((a, b) => a.y - b.y)) { if (l.x1 - l.x0 < 8) continue; const g = byY[byY.length-1]; if (g && l.y - g.y < 0.4) g.l.push(l); else byY.push({ y: l.y, l: [l] }); }
+  for (const g of byY) { let r = null; for (const l of g.l.sort((a, b) => a.x0 - b.x0)) { if (r && l.x0 < r.x1 + 3) r.x1 = Math.max(r.x1, l.x1); else rows.push(r = { ...l, y: g.y }); } }
   const L = rows.filter(r => r.x1 - r.x0 > P.W * 0.12).sort((a, b) => a.y - b.y), st = [];
   for (let i = 0; i + 4 < L.length; ) {
     const s = L.slice(i, i + 5), d = [1,2,3,4].map(j => s[j].y - s[j-1].y), m = (s[4].y - s[0].y) / 4;
@@ -152,7 +150,7 @@ function findStaves(P) {
   return st;
 }
 function findSystems(P, st) {
-  const link = st.map((_, i) => i < st.length - 1 && P.v.some(v => v.y0 < st[i].y1 - st[i].sp && v.y1 > st[i+1].y0 + st[i].sp && v.x < st[i].x0 + st[i].sp * 3 && v.x > st[i].x0 - st[i].sp * 4));
+  const link = st.map((_, i) => i < st.length - 1 && P.v.some(v => v.y0 < st[i].y1 + st[i].sp * .3 && v.y1 > st[i+1].y0 - st[i].sp * .3 && v.x < st[i].x0 + st[i].sp * 3 && v.x > st[i].x0 - st[i].sp * 4));
   let sys = [], cur = [];
   st.forEach((s, i) => { cur.push(s); if (!link[i]) { sys.push(cur); cur = []; } });
   if (st.length > 1 && sys.every(s => s.length === 1)) { // sin línea que una: emparejar Sol + Fa
@@ -197,6 +195,10 @@ function interpretar(pages) {
   });
   // sistemas de 1 pentagrama (solo melodía), 2 (SA/TB) o 4+ (una voz por pentagrama)
   sysList = sysList.filter(s => s.st.some(k => k.clef));
+  // seguro: si muchas notas quedan lejísimos de su pentagrama, faltó reconocer alguno
+  { let n = 0, lejos = 0; for (const P of pages) for (const h of P.gl.filter(g => /^h\d/.test(g.k))) { n++; if (!P.staves.some(s => h.y > s.y0 - s.sp * 5.5 && h.y < s.y1 + s.sp * 5.5)) lejos++; }
+    const enF = pages.reduce((k, P) => k + P.gl.filter(g => g.k === 'F').length, 0), leF = pages.reduce((k, P) => k + P.staves.filter(s => s.clef === 'F').length, 0);
+    if (lejos > n * .1 || (enF && !leF)) throw fail('pentagramas', 'No reconocí todos los pentagramas de esta partitura.'); }
   const nMode = [1, 2, 3, 4, 5, 6].map(n => [n, sysList.filter(s => s.st.length === n).length]).sort((a, b) => b[1] - a[1])[0][0];
   if (nMode === 3) add(0, '', 'La partitura tiene tres pentagramas por renglón; usé los dos últimos.');
   if (nMode === 1) add(0, '', 'La partitura trae un solo pentagrama por renglón: puede ser solo la melodía.');
@@ -231,12 +233,12 @@ function interpretar(pages) {
       units.push({ i, hs: hs.filter(h => h.i === i).sort((a, b) => a.y - b.y), up, tip, sx: v.x }); hs.forEach(h => used.add(h));
     }
     for (const h of H) if (!used.has(h)) { const u = units.find(u => u.free && u.i === h.i && Math.abs(u.hs[0].x - h.x) < sp * .5 && u.hs[0].k === h.k); if (u) { u.hs.push(h); u.hs.sort((a, b) => a.y - b.y); } else units.push({ i: h.i, hs: [h], up: null, free: true, sx: h.x }); }
-    const dots = G.filter(g => g.k === 'dot'), flags = G.filter(g => /^fl/.test(g.k));
+    const dots = P.gl.filter(g => g.k === 'dot'), flags = P.gl.filter(g => /^fl/.test(g.k)), vigas = P.beams.filter(b => b.th > sp * .2 && b.th < sp * 1.1 && b.x1 - b.x0 > sp * .7);
     for (const u of units) {
       u.x = Math.min(...u.hs.map(h => h.x)); const k = +u.hs[u.hs.length-1].k[1]; let lev = 0;
       if (k === 2 && !u.free) {
         const f = flags.find(f => Math.abs(f.x - u.sx) < sp * .5 && Math.abs(f.y - u.tip) < sp * 1.6); if (f) lev = +f.k[2];
-        else { const bs = P.beams.filter(b => b.x0 - sp * .3 < u.sx && b.x1 + sp * .3 > u.sx).filter(b => { const y = b.yl + (b.yr - b.yl) * (u.sx - b.x0) / Math.max(.1, b.x1 - b.x0), d = u.up ? y - u.tip : u.tip - y; return d > -sp * .8 && d < sp * 2.2; }); lev = bs.length; u.beam = bs[0]; }
+        else { const bs = vigas.filter(b => b.x0 - sp * .3 < u.sx && b.x1 + sp * .3 > u.sx).filter(b => { const y = b.yl + (b.yr - b.yl) * (u.sx - b.x0) / Math.max(.1, b.x1 - b.x0), d = u.up ? y - u.tip : u.tip - y; return d > -sp * .8 && d < sp * 2.2; }); lev = bs.length; u.beam = bs[0]; }
       }
       const right = Math.max(...u.hs.map(h => h.x + h.w));
       const nd = u.hs.map(h => dots.filter(d => d.x > h.x + h.w * .7 && d.x < right + sp * 2 && Math.abs(d.y - h.y) < sp * .75).length);
@@ -487,6 +489,10 @@ function componer(song, o) {
   const lyr = {}; // sílabas por tiempo (cualquier voz sirve en la vista completa)
   const fuente = all ? VOCES : [o.voice];
   for (const v of fuente) for (const k of song.voices[v]) if (k.l) { const q = lyr[k.t.toFixed(4)] = lyr[k.t.toFixed(4)] || []; k.l.forEach((s, i) => { if (s && !q[i]) q[i] = s; }); }
+  if (!all) { // sílabas que caen mientras esta voz sostiene una nota: se unen a la anterior
+    const otras = {}; for (const v of VOCES) for (const k of song.voices[v]) if (k.l && !song.voices[o.voice].some(q => !q.r && Math.abs(q.t - k.t) < 1e-4)) { const q = otras[k.t.toFixed(4)] = otras[k.t.toFixed(4)] || { t: k.t, l: [] }; k.l.forEach((s, i) => { if (s && !q.l[i]) q.l[i] = s; }); }
+    for (const x of Object.values(otras).sort((a, b) => a.t - b.t)) { const n = song.voices[o.voice].find(q => !q.r && q.t < x.t && q.t + q.d > x.t + 1e-4); if (!n) continue; const key = n.t.toFixed(4), d = lyr[key] = (lyr[key] || []).slice(); x.l.forEach((s, i) => { if (!s) return; const p = d[i]; d[i] = p ? { s: p.s + (p.h ? '-' : ' ') + s.s, h: s.h } : s; }); }
+  }
   const M = song.measures.map((m, mi) => {
     const T = {}; V.forEach(v => N[v].forEach(k => { if (k.m === mi) { const key = k.t.toFixed(4); (T[key] = T[key] || { t: k.t, n: [] }).n.push(k); } }));
     const cols = Object.values(T).sort((a, b) => a.t - b.t), st = {}; staves.forEach((_, i) => st[i] = {});
@@ -940,6 +946,7 @@ pdfjsLib.GlobalWorkerOptions.workerSrc = 'pdf.worker.min.js';
 const DIGO = {
   escaneo: ['Este PDF es una foto', 'Por dentro no trae notas, solo una imagen, y leerla aquí daría notas equivocadas. Busca una versión en PDF digital o mándale la imagen a Claude para que la convierta en un archivo que esta app sí abre.'],
   dibujo: ['No puedo leer estas notas', 'El PDF guarda las notas como dibujos sueltos. Prueba con otra edición del himno o mándaselo a Claude para que lo convierta.'],
+  pentagramas: ['No pude separar bien los pentagramas', 'Este PDF está dibujado de una forma que la app todavía no conoce. Mándaselo a Claude para que lo agregue.'],
   nada: ['No encontré una partitura', 'Revisa que el PDF tenga pentagramas y notas, no solo letra o acordes.']
 };
 async function recibir(f) {
