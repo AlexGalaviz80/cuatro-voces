@@ -12,11 +12,16 @@
 <link rel="stylesheet" href="estilos.css">
 </head>
 <body>
+<div id="falta" role="alert" hidden></div>
+<script>
+/* Si no llegó algún archivo, decir cuál en vez de quedarse sin responder */
+(function () { var f = []; window.faltan = f; addEventListener('error', function (e) { var t = e.target, u = t && (t.src || t.href); if (!u) return; f.push(u.split('/').pop()); var d = document.getElementById('falta'); d.hidden = false; d.innerHTML = '<b>La app está incompleta: falta ' + f.join(', ') + '.</b> Sube ' + (f.length > 1 ? 'esos archivos' : 'ese archivo') + ' a GitHub, junto a index.html, y vuelve a abrir la app.'; }, true); })();
+</script>
 <div id="app">
   <header>
     <button id="bHimnos" class="titulo" aria-haspopup="dialog"><span id="tTitulo">Cuatro Voces</span><small id="tSub">Elegir himno</small></button>
     <button id="bAbrir" class="bt lleno">Abrir PDF</button>
-    <button id="bTema" class="bt ico" aria-label="Cambiar a modo oscuro"></button>
+    <button id="bTema" class="bt"><span></span><b>Oscuro</b></button>
   </header>
   <nav id="voces" role="tablist" aria-label="Voz"></nav>
   <div id="marco"><main id="hoja" tabindex="-1"><div id="aviso" hidden></div><div id="score"></div></main></div>
@@ -86,13 +91,8 @@
 <div id="toast" role="status"></div>
 <div id="soltar" hidden><p>Suelta la partitura aquí</p></div>
 <input id="archivo" type="file" accept=".pdf,.json,application/pdf,application/json" hidden>
-<script src="lib/glifos.js"></script>
-<script src="lib/pdf.min.js"></script>
-<script src="lib/piano.js"></script>
-<script src="lector.js"></script>
-<script src="partitura.js"></script>
-<script src="audio.js"></script>
-<script src="video.js"></script>
+<script src="pdf.min.js"></script>
+<script src="piano.js"></script>
 <script src="himnos.js"></script>
 <script src="app.js"></script>
 </body>
