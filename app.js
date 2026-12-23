@@ -850,8 +850,17 @@ const todos = () => { const m = new Map(); (window.HIMNOS || []).forEach(h => m.
 const nuevoId = t => (t || 'himno').normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '').slice(0, 50);
 function guardar(h) { const i = propios.findIndex(q => q.id === h.id); if (i < 0) propios.unshift(h); else propios[i] = h; ocultos = ocultos.filter(x => x !== h.id); guardarLS('cv:ocultos', ocultos); if (!guardarLS('cv:himnos', propios)) toast('No hay espacio para guardar este himno en el aparato.'); }
 function listar() {
-  const ul = $('lista'); ul.innerHTML = ''; const T = todos(); if (!T.length) ul.append(el('<li><p>Todavía no hay himnos. Abre una partitura en PDF para empezar.</p></li>'));
+  const ul = $('lista'); ul.innerHTML = ''; botonRestaurar(); const T = todos(); if (!T.length) ul.append(el('<li><p>Todavía no hay himnos. Abre una partitura en PDF para empezar.</p></li>'));
   T.forEach(h => { const li = el('<li><button class="ab">' + esc(h.title || 'Sin título') + '<small>' + esc([h.composer, h.measures.length + ' compases'].filter(Boolean).join(', ')) + '</small></button><button class="bt ico" aria-label="Quitar ' + esc(h.title) + '">' + ico('borrar') + '</button></li>'); li.children[0].onclick = () => { $('dHimnos').close(); abrir(h); }; li.children[1].onclick = () => preguntar('¿Quitar “' + esc(h.title) + '” de este aparato?', 'Quitar', () => { propios = propios.filter(q => q.id !== h.id); if ((window.HIMNOS || []).some(q => q.id === h.id)) ocultos.push(h.id); guardarLS('cv:himnos', propios); guardarLS('cv:ocultos', ocultos); listar(); if (base && base.id === h.id && todos()[0]) abrir(todos()[0]); }); ul.append(li); });
+}
+/* repertorio del coro: himnos publicados que aquí se quitaron o tienen una copia distinta */
+function pendientes() { const f = h => JSON.stringify({ ...h, bpm: 0 }); return (window.HIMNOS || []).map(h => { const mio = propios.find(q => q.id === h.id); return ocultos.includes(h.id) ? { h, que: 'vuelve a tu lista' } : mio && f(mio) !== f(h) ? { h, que: 'se cambia tu versión por la del coro' } : null; }).filter(Boolean); }
+function botonRestaurar() {
+  let b = $('bRestaurar'); if (!b) { b = el('<button id="bRestaurar" class="bt ancho">Restaurar repertorio</button>'); $('bAbrir2').after(b); b.onclick = restaurar; } b.hidden = !pendientes().length;
+}
+function restaurar() {
+  const L = pendientes(); mensaje('<h2>Restaurar repertorio</h2><p>Tendrás los himnos del coro como están publicados:</p><ul>' + L.map(x => '<li><b>' + esc(x.h.title) + '</b>: ' + x.que + '</li>').join('') + '</ul><p>Tus canciones propias no se tocan. Las correcciones que hiciste en estos himnos se pierden.</p><button class="bt lleno ancho">Restaurar</button><button class="bt ancho">Cancelar</button>');
+  const b = $('cMsg').querySelectorAll('button'); b[1].onclick = () => $('dMsg').close(); b[0].onclick = () => { const ids = L.map(x => x.h.id); propios = propios.filter(q => !ids.includes(q.id)); ocultos = ocultos.filter(x => !ids.includes(x)); guardarLS('cv:himnos', propios); guardarLS('cv:ocultos', ocultos); $('dMsg').close(); listar(); if (base && ids.includes(base.id)) abrir(todos().find(h => h.id === base.id)); toast('Repertorio restaurado'); };
 }
 function abrir(h) {
   R.parar(); base = h; tono = 0; estrofa = 0; loop = null; R.loop = null; R.pos = 0; R.bpm = h.bpm || 84; salirEdicion(true); guardarLS('cv:ultimo', h.id);
