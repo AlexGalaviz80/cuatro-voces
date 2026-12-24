@@ -164,10 +164,21 @@ const midiOf = (dia, alt) => 12 * (Math.floor(dia / 7) + 1) + SEMI[((dia % 7) + 
 const keyAlt = (step, f) => f > 0 ? (SHARP_ORDER.indexOf(step) < f ? 1 : 0) : f < 0 ? (FLAT_ORDER.indexOf(step) < -f ? -1 : 0) : 0;
 
 /* ---------- 4. Leer una partitura completa ---------- */
-async function leer(pdfjs, data) {
+async function leer(pdfjs, data, porImagen) {
   const doc = await pdfjs.getDocument({ data, isEvalSupported: false, fontExtraProperties: true, verbosity: 0 }).promise;
   const pages = []; for (let i = 1; i <= doc.numPages; i++) pages.push(await extract(pdfjs, await doc.getPage(i)));
+  // música pegada como imagen: convertirla a símbolos
+  const sinNotas = !pages.some(p => p.gl.some(g => /^h\d/.test(g.k)));
+  if (sinNotas && porImagen && pages.some(p => p.images)) {
+    const nuevas = []; for (let i = 0; i < pages.length; i++) { const P = await porImagen(await doc.getPage(i + 1), i, pages.length); if (P) { P.ch = pages[i].ch.concat(P.ch); nuevas.push(P); } }
+    if (nuevas.length) return deImagen(nuevas);
+  }
   return interpretar(pages);
+}
+function deImagen(paginas) {
+  const s = interpretar(paginas), malos = new Set(s.warnings.filter(w => w.m || w.v).map(w => w.m)).size;
+  if (s.measures.length < 2 || malos > s.measures.length * .4) throw fail('borrosa', 'La imagen no es lo bastante nítida.');
+  s.deImagen = true; return s;
 }
 function fail(code, msg) { const e = new Error(msg); e.code = code; return e; }
 
@@ -223,9 +234,9 @@ function interpretar(pages) {
     const barV = v => bars.some(b => Math.abs(b - v.x) < sp * 1.2) && st.some(s => isBarAt(v, s)) && !touching(v);
     const stems = P.v.filter(v => v.y1 - v.y0 > sp * 1.4 && v.y1 - v.y0 < sp * 12 && v.w < sp * .5 && !barV(v));
     // plicas -> grupos
-    const units = []; const used = new Set();
+    const units = [], tol = P.px ? .72 : .45; const used = new Set();
     for (const v of stems) {
-      const hs = H.filter(h => (Math.abs(h.x - v.x) < sp * .26 || (v.x - h.x > sp * .95 && v.x - h.x < sp * 1.55)) && h.y > v.y0 - sp * .45 && h.y < v.y1 + sp * .45);
+      const hs = H.filter(h => (Math.abs(h.x - v.x) < sp * .26 || (v.x - h.x > sp * .95 && v.x - h.x < sp * 1.55)) && h.y > v.y0 - sp * tol && h.y < v.y1 + sp * tol);
       if (!hs.length) continue;
       const i = hs[0].i, ys = hs.map(h => h.y), up = Math.min(...ys) - v.y0 > v.y1 - Math.max(...ys), tip = up ? v.y0 : v.y1;
       // si toca una nota solo por estar al lado (otra voz), quédate con las de la cabeza de la plica
@@ -280,7 +291,9 @@ function interpretar(pages) {
       if (open) { cur = open.cur; start = open.start; } else { mIdx++; song.measures.push({ t: T0, d: 0 }); start = T0; cur = { S: 0, A: 0, T: 0, B: 0 }; prevAcc = {}; }
       const vs = vmap.flat();
       st.forEach((s, i) => { if (!U.some(u => u.i === i) && R.filter(r => r.i === i && r.k === 'r0').length) vmap[i].forEach(v => { song.voices[v].push({ m: mIdx, t: start + cur[v], d: beatsPer, r: true }); cur[v] += beatsPer; }); });
-      const items = [...U, ...R.filter(r => !(r.k === 'r0' && !U.some(u => u.i === r.i)))].sort((a, b) => a.x - b.x), cols = [];
+      // silencio de compás de una sola voz (la otra sí canta): abajo es la voz grave, arriba la aguda
+      st.forEach((s, i) => { if (vmap[i].length < 2 || !U.some(u => u.i === i)) return; for (const r of R.filter(r => r.i === i && r.k === 'r0' && !r.listo)) { const v = r.y > (s.y0 + s.y1) / 2 ? vmap[i][1] : vmap[i][0]; const otras = R.filter(q => q !== r && q.i === i && (q.y > (s.y0 + s.y1) / 2) === (r.y > (s.y0 + s.y1) / 2)); const largo = open ? 0 : beatsPer; r.listo = true; if (otras.length || U.filter(u => u.i === i).some(u => u.hs.length > 1) || !largo) { r.k = 'r1'; r.d = 2; continue; } song.voices[v].push({ m: mIdx, t: start + cur[v], d: largo, r: true }); cur[v] += largo; r.fuera = true; } });
+      const items = [...U, ...R.filter(r => !r.fuera).filter(r => !(r.k === 'r0' && !U.some(u => u.i === r.i)))].sort((a, b) => a.x - b.x), cols = [];
       for (const u of items) { const c = cols[cols.length-1]; if (c && u.x - c.x < sp * (!u.rest && u.hs[0].k === 'h0' ? 2.3 : 1.55) && !c.it.some(q => q.i === u.i && q.up === u.up && !q.rest && !u.rest && !q.hs.some(h => u.hs.includes(h)) && u.x - q.x > sp * .3 && !q.free)) c.it.push(u); else cols.push({ x: u.x, it: [u] }); }
       // alteraciones
       const altOf = h => {
@@ -344,7 +357,7 @@ function interpretar(pages) {
     const st = sys.st, sp = st[0].sp, i = st.findIndex(s => (c.y0 + c.y1) / 2 > s.y0 - sp * 6 && (c.y0 + c.y1) / 2 < s.y1 + sp * 6 && c.x0 > s.x0 - 3 && c.x1 < s.x1 + sp * 2); if (i < 0) continue;
     for (const v in song.voices) {
       const N = song.voices[v].filter(q => q._sys === sys && !q.r); 
-      const near = (x, y) => N.map((q, j) => ({ j, d: Math.abs(q._x + q._w / 2 - x) / sp + Math.abs(q._y - y) / sp * .8, dx: Math.abs(q._x + q._w / 2 - x) / sp })).filter(q => q.dx < 2.2).sort((a, b) => a.d - b.d)[0];
+      const near = (x, y) => N.map((q, j) => ({ j, d: Math.abs(q._x + q._w / 2 - x) / sp + Math.abs(q._y - y) / sp * .8, dx: Math.abs(q._x + q._w / 2 - x) / sp })).filter(q => q.dx < (P.px ? 3.8 : 2.2)).sort((a, b) => a.d - b.d)[0];
       const a = near(c.x0, c.y0), b = near(c.x1, c.y1);
       if ((!a || !b || a.j === b.j) && N.length) { // media ligadura: cruza al renglón siguiente
         const all = song.voices[v], sd = (c.up ? 'ST' : 'AB').includes(v) ? 0 : 1.2, last = N[N.length-1], fst = N[0];
@@ -354,11 +367,13 @@ function interpretar(pages) {
       }
       if (!a || !b || b.j <= a.j) continue;
       if (Math.abs((c.y0 + c.y1) / 2 - N[a.j]._y) > sp * 7) continue;
-      const side = (c.up ? 'ST' : 'AB').includes(v) ? 0 : 1.2, d = a.d + b.d + side; if (!best || d < best.d) best = { d, a: N[a.j], b: N[b.j], n: b.j - a.j };
+      const arriba = P.px ? (c.y0 + c.y1) / 2 < (N[a.j]._y + N[b.j]._y) / 2 : c.up, side = (arriba ? 'ST' : 'AB').includes(v) ? 0 : 1.2, d = a.d + b.d + side; if (!best || d < best.d) best = { d, a: N[a.j], b: N[b.j], n: b.j - a.j };
     } }
     if (!best) continue;
     if (best.n === 1 && best.a.dia === best.b.dia) { best.a.tie = true; if (!best.b.acc) { best.b.alt = best.a.alt; best.b.p = best.a.p; } } else { best.a.ss = true; best.b.se = true; }
   }
+  // unísono: si las dos voces comparten las mismas dos notas, la ligadura vale para ambas
+  for (const [x, y] of [['S', 'A'], ['T', 'B']]) for (const [p, q] of [[x, y], [y, x]]) song.voices[p].forEach((k, i) => { const n = song.voices[p][i+1]; if (!k.tie || !n) return; const L = song.voices[q], j = L.findIndex(z => !z.r && Math.abs(z.t - k.t) < 1e-6), z = L[j], w = L[j+1]; if (z && w && !w.r && z._x === k._x && z.p === k.p && w.p === n.p && w._x === n._x && z.d === k.d) z.tie = true; });
   letra(song, sysList, add);
   titulos(song, pages[0], sysList[0]);
   // grupos de corcheas y limpieza
@@ -403,8 +418,11 @@ function letra(song, sysList, add) {
         for (let k = 0; k < w.length; k++) { const e = w[k+1] ? w[k+1].x0 : a.x1 + sp * 2; if (!w[k].h && P.h.some(q => q.x1 - q.x0 < sp * 2 && q.x0 >= w[k].x1 - 1 && q.x1 <= e + 1 && q.y < r.y && q.y > r.y - r.s * .6)) w[k].h = true; }
         r.w = w;
       });
-      return { rows: rows.filter(r => r.w.length), who, sys, sp };
-    });
+      rows = rows.filter(r => r.w.length);
+      // renglón común a todas las estrofas, escrito aparte a media altura
+      const ext = r => [r.w[0].x0, r.w[r.w.length-1].x1], com = rows.length > 2 ? rows.filter(r => { const [a, b] = ext(r); return rows.every(q => q === r || ext(q)[1] < a || ext(q)[0] > b); }) : [];
+      return [{ rows: rows.filter(r => !com.includes(r)), who, sys, sp }, ...com.map(r => ({ rows: [r], who, sys, sp }))];
+    }).flat();
   }).filter(Boolean);
   const nv = Math.max(0, ...data.flat().map(l => l.rows.length)); song.verses = nv; if (!nv) { add(0, '', 'No encontré letra.'); return; }
   for (const lane of data.flat()) {
@@ -427,6 +445,7 @@ function letra(song, sysList, add) {
   for (const v in song.voices) for (const k of song.voices[v]) if (k.l) for (let i = 0; i < nv; i++) if (!k.l[i]) k.l[i] = null;
 }
 function titulos(song, P, sys) {
+  const pie = rowsOf(P.ch.filter(c => c.y > P.H * .55)).map(r => r.c.map(c => c.u).join('').replace(/\s+/g, ' ').trim()); for (const t of pie) { let m = t.match(/^(?:Music|Música)(?: by| de|:)\s*(.{3,60}?)(?:[;,(].*)?$/i); if (m && !song.composer) song.composer = m[1].trim(); m = t.match(/^(?:Words|Letra)(?: by| de|:)\s*(.{3,60}?)(?:[;,(].*)?$/i); if (m && !song.author) song.author = m[1].trim(); }
   const top = Math.min(...sys.st.map(s => s.y0)), rows = rowsOf(P.ch.filter(c => c.y < top - sys.st[0].sp * 1.2)), seg = [];
   for (const r of rows) { let cur = null; for (const c of r.c) { if (!cur || c.x - cur.x1 > r.s * 1.6) { cur = { t: '', x0: c.x, x1: c.x, y: r.y, s: c.s }; seg.push(cur); } else if (c.x - cur.x1 > r.s * .22 && !/\s$/.test(cur.t)) cur.t += ' '; cur.t += c.u; if (c.u.trim()) cur.x1 = c.x + c.w; } }
   seg.forEach(s => s.t = s.t.replace(/\s+/g, ' ').trim()); const words = seg.filter(s => /\p{L}{2}/u.test(s.t));
@@ -435,9 +454,231 @@ function titulos(song, P, sys) {
   const L = rest.filter(s => s.x1 < mid), R = rest.filter(s => s.x0 > mid); if (L.length) song.author = L[L.length-1].t; if (R.length) song.composer = R[R.length-1].t;
 }
 
-const api = { extract, leer, interpretar, midiOf, keyAlt, STEP };
+const api = { deImagen, extract, leer, interpretar, midiOf, keyAlt, STEP };
 if (typeof module !== 'undefined' && module.exports) module.exports = api; else root.Lector = api;
 })(this);
+
+/* Cuatro Voces — lee partituras pegadas como imagen (nítidas, sin inclinar).
+   Convierte los píxeles en los mismos símbolos y líneas que entrega un PDF digital. */
+(function (root) {
+'use strict';
+/* componentes conectados (8 vecinos) por tramos horizontales */
+function componentes(B, W, x0, y0, x1, y1) {
+  const runs = [], par = []; const find = a => { while (par[a] !== a) a = par[a] = par[par[a]]; return a; };
+  let prev = [], cur;
+  for (let y = y0; y < y1; y++) {
+    cur = []; const o = y * W; let x = x0, p = 0;
+    while (x < x1) { if (!B[o + x]) { x++; continue; } const s = x; while (x < x1 && B[o + x]) x++; const id = runs.length; runs.push([y, s, x]); par.push(id); while (p < prev.length && runs[prev[p]][2] < s) p++; for (let q = p; q < prev.length && runs[prev[q]][1] <= x; q++) { const a = find(id), b = find(prev[q]); if (a !== b) par[a] = b; } cur.push(id); }
+    prev = cur;
+  }
+  const m = new Map(); runs.forEach((r, i) => { const k = find(i); let c = m.get(k); if (!c) m.set(k, c = { x0: 1e9, y0: 1e9, x1: 0, y1: 0, n: 0, r: [] }); c.r.push(r); c.n += r[2] - r[1]; if (r[1] < c.x0) c.x0 = r[1]; if (r[2] > c.x1) c.x1 = r[2]; if (r[0] < c.y0) c.y0 = r[0]; if (r[0] + 1 > c.y1) c.y1 = r[0] + 1; });
+  return [...m.values()].map(c => (c.w = c.x1 - c.x0, c.h = c.y1 - c.y0, c));
+}
+const NG = 16;
+function forma(c) { // miniatura de NG x NG con el promedio de tinta
+  const g = new Float32Array(NG * NG); for (const [y, a, b] of c.r) { const gy = Math.min(NG - 1, (y - c.y0) * NG / c.h | 0), ny = Math.max(1, c.h / NG); for (let x = a; x < b; x++) g[gy * NG + Math.min(NG - 1, (x - c.x0) * NG / c.w | 0)] += 1; }
+  const cell = Math.max(1, c.w / NG) * Math.max(1, c.h / NG); for (let i = 0; i < g.length; i++) g[i] = Math.min(1, g[i] / cell); return g;
+}
+const parecido = (a, b) => { let s = 0, m = 0; for (let i = 0; i < a.length; i++) { s += Math.min(a[i], b[i]); m += Math.max(a[i], b[i]); } return m ? s / m : 0; };
+
+/* pentagramas en píxeles */
+function lineas(B, W, H) {
+  const rows = []; for (let y = 0; y < H; y++) { let best = 0, bx = 0, s = -1, last = -9, o = y * W; for (let x = 0; x < W; x++) if (B[o + x]) { if (x - last > 4) s = x; last = x; if (x - s > best) { best = x - s; bx = s; } } if (best > W * .3) rows.push({ y, x0: bx, x1: bx + best }); }
+  const L = []; for (const r of rows) { const l = L[L.length-1]; if (l && r.y - l.yb <= 1) { l.yb = r.y; l.x0 = Math.min(l.x0, r.x0); l.x1 = Math.max(l.x1, r.x1); } else L.push({ ya: r.y, yb: r.y, x0: r.x0, x1: r.x1 }); }
+  const st = []; for (let i = 0; i + 4 < L.length; ) { const s = L.slice(i, i + 5), c = s.map(l => (l.ya + l.yb) / 2), sp = (c[4] - c[0]) / 4; if (sp > 7 && [1,2,3,4].every(j => Math.abs(c[j] - c[j-1] - sp) < Math.max(1.6, sp * .1)) && s.every(l => l.yb - l.ya < sp * .3)) { st.push({ y: c, sp, t: Math.max(...s.map(l => l.yb - l.ya + 1)), x0: Math.min(...s.map(l => l.x0)), x1: Math.max(...s.map(l => l.x1)) }); i += 5; } else i++; }
+  return st;
+}
+function vectorizar(B, W, H, k, banco) { // k: puntos por píxel
+  // costuras: algunas partituras vienen cortadas en tiras y queda una fila en blanco entre ellas
+  for (let y = 2; y < H - 3; y++) { let n = 0, m = 0, g = 1, propia = 0; const o = y * W; for (let x = 0; x < W; x++) if (B[o + x]) propia++; for (let x = 0; x < W; x++) if (B[o - W + x]) { n++; if (!B[o + x]) { if (B[o + W + x]) m++; else if (B[o + 2 * W + x]) { m++; g = 2; } } } if ((n > 12 && m > n * .6) || (!propia && n >= 3 && m >= n * .7)) for (let x = 0; x < W; x++) if (B[o - W + x] && (B[o + W + x] || (g === 2 && B[o + 2 * W + x]))) { B[o + x] = 1; if (g === 2) B[o + W + x] = 1; } }
+  const st = lineas(B, W, H); if (!st.length) return null;
+  const sp = st.map(s => s.sp).sort((a, b) => a - b)[st.length >> 1], t = Math.max(...st.map(s => s.t)), M = B.slice();
+  // quitar líneas del pentagrama y adicionales sin tocar lo que las cruza
+  for (const s of st) for (let j = -7; j <= 11; j++) {
+    const yc = s.y[0] + j * sp, dentro = j >= 0 && j <= 4, ya = Math.round((dentro ? s.y[j] : yc) - t / 2 - 1), yb = Math.round((dentro ? s.y[j] : yc) + t / 2 + 1);
+    if (!dentro && (ya < 1 || yb >= H - 1 || st.some(q => q !== s && yb > q.y[0] - sp && ya < q.y[4] + sp))) continue;
+    for (let x = Math.max(0, s.x0 - 2); x < Math.min(W, s.x1 + 3); x++) {
+      let a = -1; for (let y = ya; y <= yb; y++) if (B[y * W + x]) { a = y; break; } if (a < 0) continue;
+      let u = a, d = a; while (u > 0 && B[(u - 1) * W + x]) u--; while (d < H - 1 && B[(d + 1) * W + x]) d++;
+      if (d - u + 1 > t + 1) continue;
+      if (!dentro) { let l = x, r = x; while (l > 0 && B[a * W + l - 1]) l--; while (r < W - 1 && B[a * W + r + 1]) r++; if (r - l < sp * 1.3 || r - l > sp * 5) continue; }
+      for (let y = u; y <= d; y++) M[y * W + x] = 0;
+    }
+  }
+  const P = { W: W * k, H: H * k, gl: [], ch: [], h: [], v: [], beams: [], curves: [], images: 1, imageArea: 1, texto: [] };
+  const gl = (n, x, y, w, extra) => P.gl.push(Object.assign({ k: n, x: x * k, y: y * k, w: w * k, s: sp * 4 * k }, extra));
+  const seg = (x, a, b, w) => { const o = P.v.find(v => Math.abs(v.x / k - x) <= 2.5 && Math.min(v.y1 / k, b) - Math.max(v.y0 / k, a) > sp * .5); if (o) { o.y0 = Math.min(o.y0, a * k); o.y1 = Math.max(o.y1, b * k); return; } P.v.push({ x: x * k, y0: a * k, y1: b * k, w: w * k, bar: esBarra({ x0: x - w / 2, x1: x + w / 2, a, b }) }); };
+  st.forEach(s => s.y.forEach(y => P.h.push({ x0: s.x0 * k, x1: s.x1 * k, y: y * k, w: t * k })));
+  // líneas verticales finas (plicas y barras)
+  const verticales = c => {
+    const rows = c.h, G = new Uint8Array(c.w * c.h); for (const [y, a, b] of c.r) G.fill(1, (y - c.y0) * c.w + a - c.x0, (y - c.y0) * c.w + b - c.x0);
+    const R = []; for (let x = 0; x < c.w; x++) { let s = -1; for (let y = 0; y <= rows; y++) { const on = y < rows && G[y * c.w + x]; if (on && s < 0) s = y; if (!on && s >= 0) { if (y - s >= sp * 1.6) R.push({ x, a: s, b: y }); s = -1; } } }
+    const V = []; for (const r of R) { const v = V.find(v => r.x - v.x1 <= 1 && Math.min(v.b, r.b) - Math.max(v.a, r.a) > .5 * Math.min(v.b - v.a, r.b - r.a)); if (v) { v.x1 = r.x; v.R.push(r); v.a = Math.min(v.a, r.a); v.b = Math.max(v.b, r.b); } else V.push({ x0: r.x, x1: r.x, a: r.a, b: r.b, R: [r] }); }
+    for (const v of V) { const m = Math.max(...v.R.map(r => r.b - r.a)), q = v.R.filter(r => r.b - r.a >= m * .86); v.x0 = Math.min(...q.map(r => r.x)); v.x1 = Math.max(...q.map(r => r.x)); v.a = Math.min(...q.map(r => r.a)); v.b = Math.max(...q.map(r => r.b)); }
+    // una plica de verdad es delgada en buena parte de su largo (dos rombos o triángulos apilados no)
+    const fino = v => { let n = 0; const m = (v.x0 + v.x1) >> 1; for (let y = v.a; y < v.b; y++) { let a = m, b = m; if (!G[y * c.w + m]) continue; while (a > 0 && G[y * c.w + a - 1] && b - a <= sp) a--; while (b < c.w - 1 && G[y * c.w + b + 1] && b - a <= sp) b++; if (b - a < sp * .34) n++; } return n >= sp * .95 || v.x1 - v.x0 > sp * .34 && v.b - v.a > sp * 3; };
+    return { G, V: V.filter(fino).map(v => ({ x0: v.x0 + c.x0, x1: v.x1 + c.x0 + 1, a: v.a + c.y0, b: v.b + c.y0 })) };
+  };
+  const cabezas = (c, hueca, fijo) => { // reparte un bloque en 1, 2 o 3 cabezas apiladas; una redonda doble en dos
+    const n = fijo || Math.max(1, Math.round((c.y1 - c.y0) / sp)), w = c.x1 - c.x0, o = []; const kind = hueca || 'h2';
+    for (let i = 0; i < n; i++) { const y = n === 1 ? (c.y0 + c.y1) / 2 : c.y0 + sp * .54 + i * ((c.y1 - c.y0) - sp * 1.08) / (n - 1); o.push([c.x0, y]); }
+    for (const [x, y] of o) gl(kind, x, y, w); return o;
+  };
+  const todos = [], usado = [];
+  // cada pentagrama reclama las piezas de su franja
+  const franjas = st.map((s, i) => [i ? Math.round((st[i-1].y[4] + s.y[0]) / 2) : Math.max(0, Math.round(s.y[0] - sp * 9)), i < st.length - 1 ? Math.round((s.y[4] + st[i+1].y[0]) / 2) : Math.min(H, Math.round(s.y[4] + sp * 9))]);
+  const X0 = Math.min(...st.map(s => s.x0)), X1 = Math.max(...st.map(s => s.x1));
+  const CC = componentes(M, W, Math.max(0, Math.round(X0 - sp * 2)), franjas[0][0], Math.min(W, Math.round(X1 + sp * 2)), franjas[franjas.length-1][1]);
+  const near = c => { const y = (c.y0 + c.y1) / 2; return st.reduce((a, s) => Math.abs((s.y[0] + s.y[4]) / 2 - y) < Math.abs((a.y[0] + a.y[4]) / 2 - y) ? s : a); };
+  // unir pedazos que separó una línea del pentagrama
+  const libres = [];
+  for (const c of CC) { if (c.n < 4) continue; const s = near(c); c.s = s; c.dentro = c.y1 > s.y[0] - sp * 4 && c.y0 < s.y[4] + sp * 4; const V = c.h >= sp * 1.6 ? verticales(c) : null; if (V && V.V.length) c.V = V.V; if (V) c.G = V.G; libres.push(c); }
+  const enLinea = (y0, y1, s) => s.y.some(l => l > y0 - 2 && l < y1 + 2) || [-1, -2, -3, 5, 6, 7].some(j => { const l = s.y[0] + j * sp; return l > y0 - 2 && l < y1 + 2; });
+  const junta = L => { let hubo = true; while (hubo) { hubo = false; for (let i = 0; i < L.length && !hubo; i++) for (let j = 0; j < L.length; j++) { const a = L[i], b = L[j]; if (i === j || a.y0 > b.y0) continue; const gap = b.y0 - a.y1, ov = Math.min(a.x1, b.x1) - Math.max(a.x0, b.x0); if (gap < 0 || gap > t + 2 || ov < 1 || !enLinea(a.y1, b.y0, a.s || near(a))) continue; const cab = c => c.w > sp && c.w < sp * 1.7 && c.y1 - c.y0 > sp * .85 && c.y1 - c.y0 < sp * 1.25 && c.n > c.w * (c.y1 - c.y0) * .5, arco = c => c.y1 - c.y0 < sp * .7 && c.n < c.w * (c.y1 - c.y0) * .62 || c.w > sp * 1.8; if (cab(a) && arco(b) || cab(b) && arco(a)) continue; if (Math.max(a.x1, b.x1) - Math.min(a.x0, b.x0) > sp * 3.6) continue; const m = { x0: Math.min(a.x0, b.x0), x1: Math.max(a.x1, b.x1), y0: a.y0, y1: Math.max(a.y1, b.y1), n: a.n + b.n, r: a.r.concat(b.r), s: a.s, dentro: a.dentro }; m.w = m.x1 - m.x0; m.h = m.y1 - m.y0; L.splice(Math.max(i, j), 1); L.splice(Math.min(i, j), 1, m); hubo = true; break; } } return L; };
+  const clave = c => c.x0 < c.s.x0 + sp * 3.6 && c.y1 > c.s.y[0] - sp && c.y0 < c.s.y[4] + sp;
+  // claves: la de Sol es alta; la de Fa no
+  for (const s of st) { const z = libres.filter(c => c.s === s && clave(c) && !(c.w <= sp * .35 && c.h > sp * 3)); const top = z.some(c => c.h > sp * 5.2); s.clef = top ? 'G' : 'F'; gl(s.clef, s.x0 + sp * .5, s.y[top ? 3 : 1], sp * 2.6); z.forEach(c => c.uso = 1); s.xc = Math.max(s.x0 + sp * 2.6, ...z.map(c => c.x1).filter(x => x < s.x0 + sp * 4)); }
+  const sueltos = [], grupos = [];
+  // sostenidos y becuadros tocados por una ligadura: se recortan y el resto se vuelve a separar
+  for (let q = 0; q < libres.length; q++) {
+    const c = libres[q]; if (c.uso || !c.V || !c.dentro || c.V.length < 2 || c.w < sp * 1.3) continue; const V = c.V.filter(v => v.x1 - v.x0 < sp * .34 && v.b - v.a > sp * 1.9 && v.b - v.a < sp * 3.5).sort((a, b) => a.x0 - b.x0); let hecho = false;
+    for (let i = 0; i < V.length && !hecho; i++) for (let j = i + 1; j < V.length; j++) {
+      const a = V[i], b = V[j], g = b.x0 - a.x0; if (g < sp * .3 || g > sp * 1.05 || Math.abs(a.a - b.a) > sp * 1.3 || Math.abs(a.b - b.b) > sp * 1.3) continue; const z = { x0: Math.round(a.x0 - sp * .32), x1: Math.round(b.x1 + sp * .32), y0: Math.min(a.a, b.a), y1: Math.max(a.b, b.b) };
+      const dentro = [], fuera = []; for (const [y, p, u] of c.r) { if (y < z.y0 || y >= z.y1 || u <= z.x0 || p >= z.x1) { fuera.push([y, p, u]); continue; } dentro.push([y, Math.max(p, z.x0), Math.min(u, z.x1)]); if (p < z.x0) fuera.push([y, p, z.x0]); if (u > z.x1) fuera.push([y, z.x1, u]); }
+      const m = { r: dentro, x0: Math.min(...dentro.map(r => r[1])), x1: Math.max(...dentro.map(r => r[2])), y0: z.y0, y1: z.y1 }; m.w = m.x1 - m.x0; m.h = m.y1 - m.y0; const F = forma(m); let best = null; for (const t of banco.alt) if (t.k !== 'flat') { const p = parecido(F, t.f); if (!best || p > best.p) best = { p, k: t.k }; } if (!best || best.p < .5) continue;
+      gl(best.k, m.x0, (m.y0 + m.y1) / 2, m.w); c.uso = 1; hecho = true; const D = new Uint8Array(c.w * c.h); for (const [y, p, u] of fuera) D.fill(1, (y - c.y0) * c.w + p - c.x0, (y - c.y0) * c.w + u - c.x0);
+      for (const e of componentes(D, c.w, 0, 0, c.w, c.h)) { if (e.n < 6) continue; const n = { ...e, x0: e.x0 + c.x0, x1: e.x1 + c.x0, y0: e.y0 + c.y0, y1: e.y1 + c.y0, r: e.r.map(r => [r[0] + c.y0, r[1] + c.x0, r[2] + c.x0]), s: c.s, dentro: true }; const W2 = n.h >= sp * 1.6 ? verticales(n) : null; if (W2) { n.G = W2.G; if (W2.V.length) n.V = W2.V; } libres.push(n); } break;
+    }
+  }
+  for (const c of libres) { if (c.uso) continue; if (!c.dentro) { todos.push(c); continue; }
+    { const w = c.w / sp, h = c.h / sp; if (c.x0 < c.s.xc + sp * 9 && w > 1.1 && w < 3.4 && h > 3.2 && h < 4.6 && c.y0 > c.s.y[0] - sp * .7 && c.y1 < c.s.y[4] + sp * .7) { const D = [[0, .5], [.5, 1]].map(([a, b]) => cifra(c.r.filter(r => r[0] >= c.y0 + c.h * a && r[0] < c.y0 + c.h * b))); if (D[0] && D[1]) { D.forEach((d, i) => gl('d' + d, c.x0, i ? c.s.y[3] : c.s.y[1], c.w)); continue; } } }
+    if (c.V) { if (c.V.length === 1 && c.w <= sp * .9 && c.n > .8 * c.w * c.h) { const v = c.V[0]; seg((c.x0 + c.x1) / 2, c.y0, c.y1, c.w); continue; } const al = alter(c); if (al) { gl(al.k, c.x0, al.y, c.w); continue; } const si = silencio(c); if (si) { gl(si, c.x0, (c.y0 + c.y1) / 2, c.w); continue; } if (c.w > sp * 1.35 && c.h < sp * 2.4 && c.n < c.w * c.h * .75) { sueltos.push(c); continue; } if (c.h < sp * 2.45) { sueltos.push(c); continue; } grupos.push(c); } else sueltos.push(c); }
+  function silencio(c) { const w = c.w / sp, h = c.h / sp; if (w < .55 || w > 1.45 || h < 1.4 || h > 3.8) return null; const F = forma(c); let b = null; for (const q of banco.sil) { const p = parecido(F, q.f); if ((!b || p > b.p) && Math.abs(q.h - h) < .8) b = { p, q }; } return b && b.p > .5 ? b.q.k : null; }
+  function alter(c) { // sostenido, becuadro y bemol: dos o una verticales cortas
+    const h = c.h / sp, w = c.w / sp; if (h < 1.9 || h > 3.7 || w > 1.35 || w < .4) return null; if (c.V && c.V.length === 1 && c.V[0].b - c.V[0].a > sp * 3.2) return null; const F = forma(c); let b = null; for (const q of banco.alt) { const p = parecido(F, q.f); if (!b || p > b.p) b = { p, q }; } if (!b || b.p < .56) return null; return { k: b.q.k, y: b.q.k === 'flat' ? c.y1 - sp * .5 : (c.y0 + c.y1) / 2 };
+  }
+  // grupos con plica
+  const plicas = [];
+  for (const c of grupos) {
+    const S = c.V.filter(v => v.x1 - v.x0 <= sp * .34 && v.b - v.a >= sp * 1.6 && !esBarra(v)), macizas = []; c.V.filter(esBarra).forEach(v => { seg((v.x0 + v.x1) / 2, v.a, v.b, v.x1 - v.x0); }); const w = c.w, G = c.G; if (!G) continue; const I = G.slice();
+    for (const v of c.V.filter(v => v.x1 - v.x0 > sp * .34 && !esBarra(v))) seg((v.x0 + v.x1) / 2, v.a, v.b, v.x1 - v.x0);
+    for (const v of c.V.filter(esBarra)) for (let y = v.a - c.y0; y < v.b - c.y0; y++) for (let x = Math.max(0, v.x0 - c.x0 - 1); x < Math.min(w, v.x1 - c.x0 + 1); x++) I[y * w + x] = 0;
+    for (const v of S) { seg((v.x0 + v.x1) / 2, v.a, v.b, v.x1 - v.x0); plicas.push(v); for (let y = v.a - c.y0; y < v.b - c.y0; y++) for (let x = Math.max(0, v.x0 - c.x0 - 1); x < Math.min(w, v.x1 - c.x0 + 1); x++) I[y * w + x] = 0; }
+    const q = Math.max(3, Math.round(sp * .36)), N = abrir(I, w, c.h, q), sol = componentes(N, w, 0, 0, w, c.h).filter(e => e.n > q * q * 1.2), R = I.slice();
+    const quita = (e, m) => { for (let y = Math.max(0, e.y0 - m); y < Math.min(c.h, e.y1 + m); y++) for (let x = Math.max(0, e.x0 - m); x < Math.min(w, e.x1 + m); x++) R[y * w + x] = 0; };
+    for (const e of sol) {
+      if (e.y1 - e.y0 < sp * .42) continue;
+      const g = crece(I, w, c.h, e, Math.round(sp * .34)), ab = { x0: g.x0 + c.x0, x1: g.x1 + c.x0, y0: g.y0 + c.y0, y1: g.y1 + c.y0 }, W1 = ab.x1 - ab.x0, H1 = ab.y1 - ab.y0;
+      const pl = S.filter(v => (Math.abs(v.x0 - ab.x1) <= 4 || Math.abs(v.x1 - ab.x0) <= 4 || (v.x0 > ab.x0 - 3 && v.x1 < ab.x1 + 3)) && v.b > ab.y0 - 4 && v.a < ab.y1 + 4);
+      const largo = W1 > sp * 1.75, ns = Math.max(1, Math.round((e.y1 - e.y0) / sp)), pasa = H1 > (ns + .22) * sp; if (pasa) { const m = Math.max(0, (ns * sp * 1.05 - (e.y1 - e.y0)) / 2); ab.y0 = e.y0 + c.y0 - m; ab.y1 = e.y1 + c.y0 + m; }
+      if (largo && H1 < Math.max(sp * 1.1, W1 * .5)) { viga(e, c); quita(e, 3); continue; }
+      const cy = (e.y0 + e.y1) / 2 + c.y0; if (pl.some(v => (Math.abs(cy - v.a) < sp * 1.25 && esCorchete(c, I, v, true)) || (Math.abs(cy - v.b) < sp * 1.25 && esCorchete(c, I, v, false)))) continue;
+      if (W1 >= sp * .85 && W1 <= sp * 1.75 && H1 >= sp * .8 && pl.length) { cabezas(ab, null, ns); macizas.push(ab); quita(e, pasa ? 3 : Math.round(sp * .3)); }
+      else if (W1 >= sp * .5 && W1 < sp * 2.6 && H1 < sp * 1.0 && pl.length) { viga(e, c); quita(e, 3); }
+    }
+    // corchetes
+    for (const v of S) for (const up of [true, false]) if (esCorchete(c, I, v, up)) { v.fl = 1; gl('fl1', (v.x0 + v.x1) / 2, up ? v.a : v.b, sp); }
+    // cabezas huecas: lo que queda junto a la plica
+    let resto = componentes(R, w, 0, 0, w, c.h).filter(e => e.n > 5).map(e => ({ ...e, x0: e.x0 + c.x0, x1: e.x1 + c.x0, y0: e.y0 + c.y0, y1: e.y1 + c.y0, r: e.r.map(r => [r[0] + c.y0, r[1] + c.x0, r[2] + c.x0]), s: c.s, dentro: true })); resto = resto.concat(sueltos.filter(e => !e.uso && S.some(v => Math.abs(e.x1 - v.x0) < sp * 1.5 && e.y0 > v.a - sp && e.y1 < v.b + sp) && e.w < sp * 1.6 && e.h < sp * 1.2 && !esPunto(e)).map(e => (e.tmp = 1, e)));
+    // se agrupan por lado de la plica y se buscan las posiciones (línea o espacio) que explican la tinta
+    const hechos = new Set();
+    for (const v of S) { if (v.fl) continue; for (const lado of [-1, 1]) {
+      const zx = lado < 0 ? [v.x0 - sp * 1.75, v.x0 + 2] : [v.x1 - 2, v.x1 + sp * 1.75], F = resto.filter(e => !hechos.has(e) && !(e.tmp && e.uso) && e.x0 >= zx[0] && e.x1 <= zx[1] && e.y0 > v.a - sp * 1.25 && e.y1 < v.b + sp * 1.25 && e.y1 - e.y0 < sp * 4.4).sort((a, b) => a.y0 - b.y0), gr = [];
+      for (const e of F) { const g = gr[gr.length-1]; if (g && e.y0 - g.y1 < sp * .3) { g.p.push(e); g.y1 = Math.max(g.y1, e.y1); g.x0 = Math.min(g.x0, e.x0); g.x1 = Math.max(g.x1, e.x1); } else gr.push({ p: [e], y0: e.y0, y1: e.y1, x0: e.x0, x1: e.x1 }); }
+      for (const g of gr) {
+        const W1 = g.x1 - g.x0, toca = lado < 0 ? v.x0 - g.x1 : g.x0 - v.x1; if (W1 < sp * .85 || W1 > sp * 1.75 || toca > sp * .45) continue; const n = g.p.reduce((a, e) => a + e.n, 0); if (n < sp * sp * .14 || g.y1 - g.y0 < sp * .55) continue;
+        const h = new Map(); for (const e of g.p) for (const [y, a, b] of e.r) h.set(y, (h.get(y) || 0) + b - a); const s0 = c.s.y[0], P0 = Math.floor((g.y0 - s0) / (sp / 2)), P1 = Math.ceil((g.y1 - s0) / (sp / 2)), R1 = sp * .56, cy = (g.y0 + g.y1) / 2; let best = null;
+        const ct = macizas.some(m => m.x1 > g.x0 && m.x0 < g.x1 && Math.abs(m.y1 - g.y0) < sp * .4), cb = macizas.some(m => m.x1 > g.x0 && m.x0 < g.x1 && Math.abs(m.y0 - g.y1) < sp * .4); const prueba = ps => { let fuera = 0; const ini = Math.min(...ps) * sp / 2 + s0 - R1, fin = Math.max(...ps) * sp / 2 + s0 + R1; for (const [y, q] of h) if (!ps.some(p => Math.abs(y - (s0 + p * sp / 2)) <= R1)) fuera += q; const co = fuera / n + (ps.length - 1) * .13 + (ct ? Math.abs(fin - g.y1) * 2 : cb ? Math.abs(ini - g.y0) * 2 : Math.min(Math.abs(ini - g.y0), Math.abs(fin - g.y1)) + Math.abs((ini + fin) / 2 - cy) * .2) / sp * .6 + Math.abs((fin - ini) - (g.y1 - g.y0)) / sp * .18; if (!best || co < best.co) best = { co, ps }; };
+        for (let p = P0; p <= P1; p++) { prueba([p]); for (let q = p + 2; q <= P1; q++) { prueba([p, q]); if (g.y1 - g.y0 > sp * 2.4) for (let z = q + 2; z <= P1; z++) prueba([p, q, z]); } }
+        const lleno = !!best && n > W1 * best.ps.length * sp * .62; if (root.DBG) console.log('hueca', g.x0, g.y0, g.y1, 'n', n, JSON.stringify(best), s0); if (best && best.co < .4) { best.ps.forEach(p => gl(lleno ? 'h2' : 'h1', g.x0, s0 + p * sp / 2, W1)); g.p.forEach(e => { hechos.add(e); e.uso = 1; }); }
+      }
+    } }
+    for (const e of resto) if (!hechos.has(e) && !e.tmp && e.x1 - e.x0 > sp * .5 && e.y1 - e.y0 < (e.x1 - e.x0) * .7) sueltos.push(e);
+  }
+  // barra de compás: cubre justo un pentagrama y se repite en otro del mismo renglón
+  function esBarra(v) { const lleno = s => { const m = Math.round((v.x0 + v.x1) / 2); for (const x of [m, m - 1, m + 1, m - 2]) { let n = 0; for (let y = Math.round(s.y[0]); y <= s.y[4]; y++) if (B[y * W + x]) n++; if (n > sp * 4 * .97) return true; } return false; }; const i = st.findIndex(s => v.a > s.y[0] - sp * .4 && v.a < s.y[0] + sp * .4 && v.b > s.y[4] - sp * .4 && v.b < s.y[4] + sp * .4); return i >= 0 && ((st[i-1] && st[i].y[0] - st[i-1].y[4] < sp * 22 && lleno(st[i-1])) || (st[i+1] && st[i+1].y[0] - st[i].y[4] < sp * 22 && lleno(st[i+1]))); }
+  function esPunto(e) { return e.w > sp * .28 && e.w < sp * .62 && e.h > sp * .28 && e.h < sp * .62 && e.n > e.w * e.h * .62; }
+  function esCorchete(c, I, v, up) { // tinta pegada a la derecha de la punta que se adelgaza y baja (o sube)
+    const w = c.w, x0 = v.x1 - c.x0, L = Math.round(sp * .5); if (v.b - v.a < sp * 2) return false; let cuna = 0; const at = (x, y) => x >= 0 && x < w && y >= 0 && y < c.h && I[y * w + x];
+    const y0 = up ? v.a - c.y0 : v.b - c.y0 - 1, d = up ? 1 : -1; for (let i = 0; i < sp * .9; i++) for (let x = 0; x < L; x++) if (at(x0 + x, y0 + d * i)) cuna++;
+    let tramo = 0; for (let i = 0; i < sp * .8; i++) { let x = 0; while (x < 3 && !at(x0 + x, y0 + d * i)) x++; if (x === 3) continue; while (at(x0 + x, y0 + d * i)) x++; tramo = Math.max(tramo, x); }
+    if (cuna < sp * .9 * L * .2 || tramo > sp * .8) return false; let lejos = 0; for (let i = Math.round(sp * 1.3); i < sp * 2.8; i++) for (let x = Math.round(sp * .55); x < sp * 1.6; x++) if (at(x0 + x, y0 + d * i)) { lejos++; break; }
+    let ancho = 0; for (let x = 0; x < sp * 1.6; x++) for (let i = 0; i < sp * .8; i++) if (at(x0 + x, y0 + d * i)) { ancho++; break; }
+    if (root.DBG) console.log('corchete', v.x0, up ? v.a : v.b, up, 'cuna', (cuna / (sp * .9 * L)).toFixed(2), 'lejos', (lejos / sp).toFixed(2), 'ancho', (ancho / sp).toFixed(2));
+    return lejos > sp * 1.12 && ancho < sp * 1.3;
+  }
+  function viga(e, c) { const col = x => { const ys = e.r.filter(r => r[1] <= x && r[2] > x).map(r => r[0]); return ys.length ? [Math.min(...ys), Math.max(...ys) + 1] : null; }; const a = col(e.x0 + 2) || col(e.x0 + 4), b = col(e.x1 - 3) || col(e.x1 - 5); if (!a || !b) return; P.beams.push({ x0: (e.x0 + c.x0) * k, x1: (e.x1 + c.x0) * k, yl: ((a[0] + a[1]) / 2 + c.y0) * k, yr: ((b[0] + b[1]) / 2 + c.y0) * k, th: Math.max(sp * .4, a[1] - a[0]) * k }); }
+  // símbolos sueltos
+  const L2 = junta(sueltos.filter(c => !c.uso));
+  for (const c of L2) {
+    const w = c.w / sp, h = c.h / sp, s = c.s || near(c), cy = (c.y0 + c.y1) / 2, enc = c.x0 < s.xc + sp * 9, franja = c.y1 > s.y[0] - sp * 2.8 && c.y0 < s.y[4] + sp * 2.8;
+    if (w > 1 && w < 1.7 && h > .85 && h < 2.35) { // cabeza que no llega a tocar su plica
+      const v = P.v.find(v => !v.bar && v.w < sp * .34 * k && v.y1 - v.y0 > sp * 1.5 * k && v.y1 - v.y0 < sp * 9 * k && (Math.abs(v.x / k - c.x1) < sp * .5 || Math.abs(v.x / k - c.x0) < sp * .5) && c.y0 > v.y0 / k - sp * 1.3 && c.y1 < v.y1 / k + sp * 1.3);
+      if (v && Math.abs(h - Math.round(h)) < .34) { const D = new Uint8Array(c.w * c.h); for (const [y, a, b] of c.r) D.fill(1, (y - c.y0) * c.w + a - c.x0, (y - c.y0) * c.w + b - c.x0); const llena = abrir(D, c.w, c.h, Math.round(sp * .42)).some(z => z); cabezas(c, llena ? 'h2' : 'h1'); if (v.x / k > (c.x0 + c.x1) / 2) P.gl[P.gl.length-1].x = v.x - sp * 1.25 * k; else P.gl[P.gl.length-1].x = v.x; if (Math.round(h) > 1) P.gl[P.gl.length-2].x = P.gl[P.gl.length-1].x; continue; } }
+    if (esPunto(c)) { gl('dot', c.x0, cy, c.w, { px: c }); todos.push(c); continue; }
+    const al = alter(c); if (al && franja) { gl(al.k, c.x0, al.y, c.w); continue; }
+    if (franja && w > 1.2 && w < 1.95 && h > .5 && h < .85 && c.n > c.w * c.h * .85) { const f = y => { const q = (y - s.y[0]) / sp; return Math.abs(q - Math.round(q)); }; gl(f(c.y0) < f(c.y1) ? 'r0' : 'r1', c.x0, cy, c.w); continue; }
+    if (franja) { const q = silencio(c); if (q) { gl(q, c.x0, cy, c.w); continue; } }
+    if (franja && w > 1.35 && w < 2.1 && h > .8 && h < 2.35 && Math.abs(h - Math.round(h)) < .33) { if (c.n < c.w * c.h * .75) { cabezas(c, 'h0'); continue; } }
+    if (franja && w >= 2.6 && w < 4 && h > .8 && h < 1.3 && c.n > c.w * c.h * .3) { const m = (c.x0 + c.x1) / 2; gl('h0', c.x0, cy, c.w / 2); gl('h0', m, cy, c.w / 2); continue; }
+    if (franja && w > .8 && h < 1.6) { // puntillo pegado a una ligadura
+      const D = new Uint8Array(c.w * c.h); for (const [y, a, b] of c.r) D.fill(1, (y - c.y0) * c.w + a - c.x0, (y - c.y0) * c.w + b - c.x0); for (const e of componentes(abrir(D, c.w, c.h, Math.max(3, Math.round(sp * .32))), c.w, 0, 0, c.w, c.h)) if (e.w < sp * .62 && e.h < sp * .62 && (e.x0 < sp * .6 || e.x1 > c.w - sp * .6)) gl('dot', e.x0 + c.x0, (e.y0 + e.y1) / 2 + c.y0, e.w); }
+    c.arco = c.w > sp * .55 && c.h < Math.max(sp * .5, c.w * .7) && c.n / c.w < sp * .34; todos.push(c);
+  }
+  function cifra(r) { if (!r.length) return null; const c = { r, x0: Math.min(...r.map(q => q[1])), x1: Math.max(...r.map(q => q[2])), y0: Math.min(...r.map(q => q[0])), y1: Math.max(...r.map(q => q[0])) + 1 }; c.w = c.x1 - c.x0; c.h = c.y1 - c.y0; const F = forma(c); let b = null; for (const q of banco.cif) { const p = parecido(F, q.f); if (!b || p > b.p) b = { p, q }; } return b && b.p > .5 ? b.q.k : null; }
+  // arcos: unir tramos y guardar extremos
+  let A = todos.filter(c => c.arco).map(c => { const l = c.r.filter(r => r[1] <= c.x0 + 2).map(r => r[0]), d = c.r.filter(r => r[2] >= c.x1 - 2).map(r => r[0]), m = q => q.reduce((a, b) => a + b, 0) / q.length; const yl = m(l), yr = m(d), alto = Math.min(...c.r.map(r => r[0])), bajo = Math.max(...c.r.map(r => r[0])), up = Math.min(yl, yr) - alto >= bajo - Math.max(yl, yr); return { x0: c.x0, x1: c.x1, yl, yr, up, ym: up ? alto : bajo, P: [c] }; }).sort((a, b) => a.x0 - b.x0);
+  for (let hubo = true; hubo;) { hubo = false; for (let i = 0; i < A.length && !hubo; i++) for (let j = 0; j < A.length; j++) { if (i === j) continue; const a = A[i], b = A[j], g = b.x0 - a.x1; const pico = a.up === b.up && (a.up ? a.yr > a.ym + 3 && b.yl > b.ym + 3 : a.yr < a.ym - 3 && b.yl < b.ym - 3); const cima = a.yl > a.yr + sp * .25 && b.yr > b.yl + sp * .2 || a.yl < a.yr - sp * .25 && b.yr < b.yl - sp * .2; if ((!pico || cima) && g > -3 && g < sp * (cima ? 2.8 : 1.9) && Math.abs(a.yr - b.yl) < Math.max(cima ? sp * .35 : 5, sp * .16 + g * .12)) { a.x1 = b.x1; a.yr = b.yr; a.ym = a.up ? Math.min(a.ym, b.ym) : Math.max(a.ym, b.ym); a.P = a.P.concat(b.P); A.splice(j, 1); hubo = true; break; } } }
+  for (const a of A) { if (a.x1 - a.x0 < sp * 1.0) continue; const r = a.P.flatMap(c => c.r), mx = (a.x0 + a.x1) / 2, q = r.filter(z => z[1] < mx + sp * .5 && z[2] > mx - sp * .5); const my = q.length ? q.reduce((s, z) => s + z[0], 0) / q.length : (Math.min(...r.map(z => z[0])) + Math.max(...r.map(z => z[0]))) / 2; if (Math.abs(my - (a.yl + a.yr) / 2) < 1.2 && a.x1 - a.x0 < sp * 1.6) continue; a.P.forEach(c => c.uso = 2); P.curves.push({ x0: a.x0 * k, x1: a.x1 * k, y0: a.yl * k, y1: a.yr * k, up: my < (a.yl + a.yr) / 2 }); }
+  { const hs = P.gl.filter(g => /^h/.test(g.k)), fuera = new Set(); hs.forEach((a, i) => hs.forEach((b, j) => { if (j > i && !fuera.has(a) && !fuera.has(b) && a.k !== 'h0' && Math.abs(a.y - b.y) < sp * k * .3 && Math.abs(a.x - b.x) < sp * k * .7) fuera.add(b); })); P.gl = P.gl.filter(g => !fuera.has(g)); }
+  P.resto = todos.filter(c => c.uso !== 2); P.px = { k, sp, st, W, H }; return P;
+}
+/* ---------- letra ---------- */
+function renglones(P, banco) { // busca los renglones de letra entre pentagramas y separa sus palabras
+  const { sp, st } = P.px, out = [], C = P.resto.filter(c => c.w < sp * 5 && c.h < sp * 2.1 && c.n > 5);
+  for (let i = 0; i < st.length; i++) {
+    const a = st[i].y[4] + sp * .8, b = i + 1 < st.length ? st[i+1].y[0] - sp * .3 : st[i].y[4] + sp * 1; if (st[i].clef === 'F') continue;
+    const Z = C.filter(c => c.y0 > a - sp * .4 && c.y1 < b + sp * .4), L = Z.filter(c => c.h > sp * .74 && c.h < sp * 1.75 && c.w < sp * 4.5 && c.w > sp * .12); if (L.length < 4) continue;
+    const base = []; for (const y of L.map(c => c.y1).sort((p, q) => p - q)) { const g = base[base.length-1]; if (g && y - g.y[g.y.length-1] <= sp * .13) g.y.push(y); else base.push({ y: [y] }); }
+    let F = base.filter(g => g.y.length >= 3).map(g => ({ y: g.y[g.y.length >> 1], n: g.y.length })).sort((p, q) => q.n - p.n); const ok = []; for (const g of F) if (!ok.some(o => Math.abs(o.y - g.y) < sp * .75)) ok.push(g); ok.sort((p, q) => p.y - q.y);
+    for (const g of ok) {
+      const E = Z.filter(c => c.y1 > g.y - sp * 1.75 && c.y0 < g.y + sp * .2 && c.y1 < g.y + sp * .72 && (c.y0 + c.y1) / 2 > g.y - sp * 1.75 && (c.h > sp * .74 ? ok.reduce((a, o) => Math.abs(o.y - c.y1) < Math.abs(a.y - c.y1) ? o : a) === g && Math.abs(c.y1 - g.y) < sp * .62 : true)).filter(c => !(c.h > sp * 1.15 && c.w < sp * .85 && c.w > sp * .25 && banco.sil.some(q => q.k === 'r2' && parecido(forma(c), q.f) > .5))).sort((p, q) => p.x0 - q.x0);
+      const W = []; for (const c of E) { if (c.h < sp * .24 && c.w > sp * .33 && c.w < sp * .75 && c.y1 < g.y - sp * .12 && c.y0 > g.y - sp * .95) { W.push({ guion: 1, x0: c.x0, x1: c.x1, c: [c] }); continue; } if (c.h < sp * .2 && c.w > sp * .75) continue; const u = W[W.length-1]; if (u && !u.guion && c.x0 - u.x1 < sp * .4) { u.c.push(c); u.x1 = Math.max(u.x1, c.x1); } else W.push({ x0: c.x0, x1: c.x1, c: [c] }); }
+      const pal = W.filter(w => !w.guion && w.c.some(c => c.h > sp * .5)); if (!pal.length) continue; out.push({ y: g.y, W: W.filter(w => w.guion || pal.includes(w)), pal });
+    }
+  }
+  return out;
+}
+function tira(R, sp) { // junta las palabras de un renglón con espacios normales, como texto corrido
+  const m = Math.round(sp * .8), esp = Math.round(sp * .52), top = Math.round(R.y - sp * 1.7), h = Math.round(sp * 2.6) + 2 * m; let x = m; for (const w of R.pal) { w.t0 = x; x += w.x1 - w.x0; w.t1 = x; x += esp; } const W = x + m, D = new Uint8Array(W * h);
+  for (const w of R.pal) for (const c of w.c) for (const [y, a, b] of c.r) { const q = y - top + m; if (q >= 0 && q < h) D.fill(1, q * W + a - w.x0 + w.t0, q * W + b - w.x0 + w.t0); } return { W, h, D };
+}
+function aplicar(P, R, simbolos) { // simbolos: [{s, x0, x1}] en coordenadas de la tira
+  const { k, sp } = P.px; R.pal.forEach(w => { w.s = ''; }); for (const q of simbolos) { const cx = (q.x0 + q.x1) / 2, w = R.pal.reduce((a, b) => { const d = z => Math.max(0, z.t0 - cx, cx - z.t1); return d(b) < d(a) ? b : a; }); w.s += q.s; }
+  let id = P.run = (P.run || 1e6); for (const w of R.W) { id++; let s = w.guion ? '-' : limpiar(w.s); if (!w.guion && !/\p{L}/u.test(s) && !(w === R.pal[0] && /^\d/.test(s))) continue; if (!s) continue; const n = s.length, d = (w.x1 - w.x0) / n; for (let i = 0; i < n; i++) P.ch.push({ run: id, u: s[i], x: (w.x0 + i * d) * k, y: R.y * k, w: d * k, s: sp * 1.95 * k }); } P.run = id;
+}
+function limpiar(s) {
+  s = s.replace(/[‘’`´]/g, '’').replace(/[“”]/g, '"').replace(/\|/g, 'I').replace(/[—–_~=*•«»{}\[\]\\/<>^]/g, ''); if (/^[0oO]$/.test(s)) return s === '0' ? 'O' : s; if (/^\d{1,2}[.,]?$/.test(s)) return s.replace(',', '.'); s = s.replace(/^([gG])[l1I]v['’]?n/, '$1iv’n'); if (/\p{L}/u.test(s)) s = s.replace(/0/g, 'o').replace(/1/g, 'l').replace(/5/g, 's').replace(/^l(?=[^aeiouy’l]*$)/, m => m); if (/^l$/.test(s)) s = 'I'; s = s.replace(/^l([sntf])(?=[.,;:!?]?$)/, 'i$1'); return s.replace(/^[.,;:’'"]+(?=\p{L})/u, m => /['’"]/.test(m) ? m : '');
+}
+function abrir(I, w, h, q) { // apertura con cuadro q x q
+  const S = new Int32Array((w + 1) * (h + 1)); for (let y = 0; y < h; y++) { let a = 0; for (let x = 0; x < w; x++) { a += I[y * w + x]; S[(y + 1) * (w + 1) + x + 1] = S[y * (w + 1) + x + 1] + a; } }
+  const O = new Uint8Array(w * h), D = new Int32Array((w + 1) * (h + 1)); for (let y = 0; y + q <= h; y++) for (let x = 0; x + q <= w; x++) if (S[(y+q)*(w+1)+x+q] - S[y*(w+1)+x+q] - S[(y+q)*(w+1)+x] + S[y*(w+1)+x] === q * q) { D[y*(w+1)+x]++; D[(y+q)*(w+1)+x]--; D[y*(w+1)+x+q]--; D[(y+q)*(w+1)+x+q]++; }
+  for (let y = 0; y < h; y++) { let a = 0; for (let x = 0; x < w; x++) { a += D[y*(w+1)+x]; D[y*(w+1)+x] = a + (y ? D[(y-1)*(w+1)+x] : 0); if (D[y*(w+1)+x] > 0) O[y*w+x] = 1; } } return O;
+}
+function crece(I, w, h, e, m) { // recupera el contorno original alrededor de la semilla
+  const x0 = Math.max(0, e.x0 - m), y0 = Math.max(0, e.y0 - m), x1 = Math.min(w, e.x1 + m), y1 = Math.min(h, e.y1 + m), W = x1 - x0, Q = new Uint8Array(W * (y1 - y0)), pila = [];
+  for (const [y, a, b] of e.r) for (let x = a; x < b; x++) { Q[(y - y0) * W + x - x0] = 1; pila.push(x, y); }
+  const o = { x0: e.x0, y0: e.y0, x1: e.x1, y1: e.y1 }; const fil = new Map(), col = new Map();
+  while (pila.length) { const y = pila.pop(), x = pila.pop(); fil.set(y, (fil.get(y) || 0) + 1); col.set(x, (col.get(x) || 0) + 1); for (const [a, b] of [[x+1,y],[x-1,y],[x,y+1],[x,y-1]]) if (a >= x0 && a < x1 && b >= y0 && b < y1 && I[b * w + a] && !Q[(b - y0) * W + a - x0]) { Q[(b - y0) * W + a - x0] = 1; pila.push(a, b); } }
+  for (const y of fil.keys()) { if (y < o.y0) o.y0 = y; if (y + 1 > o.y1) o.y1 = y + 1; } for (const x of col.keys()) { if (x < o.x0) o.x0 = x; if (x + 1 > o.x1) o.x1 = x + 1; } return o;
+}
+/* plantillas de símbolos (Bravura y Emmentaler, SIL OFL) */
+const BANCO = (d => { const o = {}; for (const g in d) o[g] = d[g].map(([k, h, f]) => ({ k, h, f: Float32Array.from(f, z => z / 9) })); return o; })({"alt":[["flat",2.8,"9700000000000000960000000000000096000000000000009600000000000000970000000000000096000000000000009600000000000000960001336361100097979697979797809680000046969696961000000696969696000000069696909700000397967100960000067110000096000000000000009300000000000000"],["sharp",2.79,"0000000000196000000681000029600000069200002960000006920000398677000796567999999968999999999995429999975322296000432790000008600000069000000972340006910124699999245999999999998699999998656970007768930000296000000692000029600000069200001960000006910000000000"],["flat",2.46,"6895000000000000999600000000000099940000000000009994000000000000899400000000000079930000000000007993000000000000799200234444200079987998899999616999631000399998599300000007999859930000004999825993000027998400499512589853000049999964100000001985300000000000"],["nat",2.7,"9996000000000000999700000000000099970000000000009997000000001223999866677899999999999999999999999999865433226999999700000000499999970000000059999997223345689999999999999999999999999999999999996654322100005999000000000000499900000000000049990000000000004999"],["sharp",3.0,"0000000000394000000395000049500000049500004950000004950001597676001597679999999979999999999985439999975321495000110495000049500000049500004950110004951234799999245799999999999899999999767962006767961000495000000495000049500000049500004950000003940000000000"],["flat",2.51,"8998000000000000899800000000000079970000000000007997000000000000699600000000000059950000000000005995000000000000499400000000000049942467777753004999853235999982399910000049999829990000004999962997000015999840299800259975200009996885310000000798510000000000"],["nat",3.06,"8998400000000000899940000000000079992000000000007999201122233431799999999999999469999998877789944999100000007994499900000000799549990000000079954999000000009995299866778889999529999999999999971444333221109997000000000001999700000000000299970000000000028997"]],"sil":[["r2",2.99,"0188520000000000001599730000000000002899851000000000049999962000000007999999970000037999999972000379999999930000038999999920000000037999980000000000026999300000002454479996100028999999999997308999999853334564289999810000000000379992000000000000136872000000"],["r3",1.7,"0268985200000045599999993000389799999999714799935999999999999980037999987559994000001110004998000000000001899400000000000599800000000000299940000000000079980000000000049994000000000018998000000000006999400000000002999910000000000699950000000000199971000000"],["r4",2.72,"0000479974000146000399999943699400005999998699800000001221029920000000000008960000000000006981002799961003993000999999735996000027999987999100000001110599400000000000399700000000000189910000000000069940000000000049970000000000019992000000000006994000000000"],["r2",2.86,"0000178300000000000000378410000000000000699610000000000069999730000000269999999700025899999999620389999999963100059999999510000000148999600000000000047981000000244433237841000099999999899952004999942122346871049960000000001000278000000000000000461000000000"],["r3",1.86,"0368997200000000599999993000027799999999700049946999999997589980037999999875993000001221000497000000000000299200000000000079600000000000049920000000000018960000000000007991000000000004995000000000001998000000000000699400000000000399810000000000079830000000"],["r4",2.86,"0000268985000013000199999950038600005999999789910000012343322950000000000000780001343100000493005999993000396000899999833799100015899987689500000000000029810000000000008930000000000005970000000000002991000000000000795000000000000598000000000000299300000000"]],"cif":[["1",2.0,"0000049988899300000029999999940000018999999994000006999999999400004999999999940002997499999994000896029999999400696002999999940044000299999994000000029999999400000002999999940000000299999994000000029999999400000002999999940000001699999997100049999999999997"],["2",2.05,"0003677898752000038830001699972039983000008999928999981000699997999999400079999969999930009999991799970005999995002330004999996000000005999751000000037852000000000279500000000400499999875200570499999999999895299999999999999179831269999999406710000256775200"],["3",2.0,"0002578987530000027972124899840029997400029999606999995000899991499999500099999105999710049999600001100269998500000067899994100000001224799996200013100005999992179996000089999879999930007999999999993000899998799997000399999318999622499997200036799998752000"],["4",2.0,"0000079999950000000008999981000000001999992000000000399994067000000079995059700000039996059970000007997059997000004997029999700001997003999970000796000399997000699555579999855556666667999986650000000399997000000000039999700000000137999994100000059999999960"],["5",1.98,"0798877767788920089999999999991009999999999993000985667777531000196000000000000029501345554200002977656899998300396100004999995002000000049999940478740000999997599999600089999999999990008999999999997001999996699996100699998117998323799997200036789999753000"],["6",2.0,"0000046877974100000489820079982000699930069999700499990008999960189997000499981049999600002320007999950145531000999997699999950099999981059999718999993000799995599999000049999829999800004999980699990000499996007999200079998100069971049998200000368888863000"],["7",2.0,"1002689851000037944999999950008999999999999736989996799999999996981003899999999294000004898489607000000000049920000000000059960000000000179991000000000289996000000000299999200000000299999800000000189999950000000059999993000000008999999300000000887778920000"],["8",2.08,"0002578888642000027983100136971029991000000059706999100000002991799983000000499059999986310389500899999999899400016999999999972000179999999999930498413699999998498100000389999989400000001899989940000000059996598100000006998104995211136997100014678988752000"],["9",2.0,"0003689898630000028999401799610018999700029997106999950000899960999994000079999289999500008999955999980002999997079999502899999800499999967999980001355410599997000232000059999401799950007999910699999000899940069999600399960001899800289940000014787786410000"],["1",2.01,"0000039755760000000018999997000000007999999700000005999999970000002931999997000001860099999700000670009999970000492000999997000053000099999700000000009999970000000000999997000000000099999700000000009999970000000003999999100000002899999971000167876666677876"],["2",2.0,"0002587787520000017993001799720008999400029999303999993000899980399999500079999206999710008999910013200002999970000000001899982000000002899971000000015998620000000048853000000000389632000000000499999985100006399899999997557776100499999999718100001589985300"],["3",2.0,"0004687788752000038960000399982019998300007999913999992000599994059995000049999300111000006999910000000002999720000388888999700000000000039996200000000000699993036651000049999869999810004999999999993000599998699972000089999305996000059998300014677688753000"],["4",2.0,"0000038755685000000004999995000000000599994010000000079994055000000019993039500000005993049950000001992089995000000782019999500000581001999950000381000199995000371000019999500079888888999998870000000199996000000000039999800000000018999995000000278766667885"],["5",2.0,"0498765555667892059999999999961005999999986300000595443210000000057000000000000005700022221000000573787689985100059510000399994001200000007999930000000000499997036640000039999869999700003999989999980000499995699961000079997006994000049995000014676678641000"],["6",2.0,"0000046877864100000389500019993000599700016999920499950007999993199994000289997059999400001342007999940000000000999997777876410099999810017999408999950000299994599995000019999829999500001999990699950000199998018995000029999400179810017999400000368778864100"],["7",2.0,"8215899730000058978999999743588299989999999999209700169999999300930000244469400093000000049700009300000049810000820000049940000000000039980000000000029994000000000029999100000000018999800000000006999970000000004999997000000001999999800000000587666890000000"],["8",2.0,"0001468777752000004998200014861005999200000029701999920000000890299998200000198008999997300059300399999998449500002999999999810001883699999999401881001589999993792000000389999799000000000799997920000000049997297100000006999202783000004997200002577678753000"],["9",2.0,"0003678778630000038997100189710039999300005998108999920000499970999992000049999389999200004999963999930000599998049997100189999900146887777999990000000100499998002331000039999506999820003999922999997000599950199996200079960003999100049940000014787677410000"]]});
+/* gris: función (i) -> 0..255; devuelve símbolos y renglones de texto de una página */
+function pagina(px, W, H, k) { const B = new Uint8Array(W * H); for (let i = 0, j = 0; i < B.length; i++, j += 4) if (px[j + 3] > 60 && px[j] * .3 + px[j+1] * .59 + px[j+2] * .11 < 140) B[i] = 1; const P = vectorizar(B, W, H, k, BANCO); if (!P) return null; P.renglones = renglones(P, BANCO); return P; }
+const api = { pagina, BANCO, renglones, tira, aplicar, limpiar, componentes, forma, parecido, lineas, vectorizar, NG };
+if (typeof module !== 'undefined' && module.exports) module.exports = api; else root.Imagen = api;
+})(typeof globalThis !== 'undefined' ? globalThis : this);
 
 /* Cuatro Voces — dibujo de la partitura (pantalla, video y PDF usan el mismo trazo).
    Todas las medidas están en "espacios" de pentagrama. */
@@ -558,7 +799,7 @@ function componer(song, o) {
       const nextX = m.cols[ci+1] ? m.cols[ci+1].X : m.xe; colsOut.push({ t: c.t, x: c.X, xe: nextX });
       for (const k0 of c.n) {
         const k_ = { ...k0, X: c.X + (k0.dx || 0) }, vc = col(k_.v), id = k_.v + k_.i;
-        if (k_.r) { const y = yS[k_.si] - 2 + (all ? ('ST'.includes(k_.v) ? -1.5 : 1.5) : 0), full = Math.abs(k_.d - m.m.d) < 1e-6 && c.t === m.m.t, r = full ? 'r0' : { 4: 'r0', 2: 'r1', 1: 'r2', .5: 'r3', .25: 'r4' }[k_.f.b]; if (all && c.n.some(q => q !== k0 && q.r && q.si === k_.si && q.d === k_.d && 'ST'.includes(q.v) && !'ST'.includes(k_.v))) continue; const both = all && c.n.filter(q => q.r && q.si === k_.si && q.d === k_.d).length > 1; P.push({ g: r, x: full && m.cols.length === 1 ? (m.x + m.xe) / 2 - .5 : k_.X, y: (both ? yS[k_.si] - 2 : y) - (r === 'r0' ? 1 : 0), c: both ? 'ink' : vc, s: 1, id }); if (k_.f.dots) g('dot', k_.X + 1.4, y - .5, vc); notes.push({ v: k_.v, i: k_.i, t: k_.t, d: k_.d, x: k_.X, y, r: true }); continue; }
+        if (k_.r) { const y = yS[k_.si] - 2 + (all ? ('ST'.includes(k_.v) ? -3 : 4) : 0), full = k_.d >= 2 && Math.abs(k_.d - m.m.d) < 1e-6 && c.t === m.m.t, r = full ? 'r0' : { 4: 'r0', 2: 'r1', 1: 'r2', .5: 'r3', .25: 'r4' }[k_.f.b]; if (all && c.n.some(q => q !== k0 && q.r && q.si === k_.si && q.d === k_.d && 'ST'.includes(q.v) && !'ST'.includes(k_.v))) continue; const both = all && c.n.filter(q => q.r && q.si === k_.si && q.d === k_.d).length > 1; P.push({ g: r, x: full && m.cols.length === 1 ? (m.x + m.xe) / 2 - .5 : k_.X, y: (both ? yS[k_.si] - 2 : y) - (r === 'r0' ? 1 : 0), c: both ? 'ink' : vc, s: 1, id }); if (k_.f.dots) g('dot', k_.X + 1.4, y - .5, vc); notes.push({ v: k_.v, i: k_.i, t: k_.t, d: k_.d, x: k_.X, y, r: true }); continue; }
         const y = Y(k_); k_.y = y; k_.up = all ? 'ST'.includes(k_.v) : k_.pos < 4;
         if (!k_.uni) { P.push({ g: k_.f.h, x: k_.X, y, c: vc, s: 1, id }); }
         else P.push({ g: k_.f.h, x: k_.X, y, c: vc, s: 1, id, half: 1 });
@@ -953,17 +1194,33 @@ function preguntar(t, si, fn) { mensaje('<h2>' + t + '</h2><p></p><button class=
 /* ---------- abrir archivos ---------- */
 pdfjsLib.GlobalWorkerOptions.workerSrc = 'pdf.worker.min.js';
 const DIGO = {
+  borrosa: ['No pude leerla con seguridad', 'La imagen no es lo bastante nítida o está inclinada, y te daría notas equivocadas. Busca una versión más nítida o mándasela a Claude para que la convierta.'],
   escaneo: ['Este PDF es una foto', 'Por dentro no trae notas, solo una imagen, y leerla aquí daría notas equivocadas. Busca una versión en PDF digital o mándale la imagen a Claude para que la convierta en un archivo que esta app sí abre.'],
   dibujo: ['No puedo leer estas notas', 'El PDF guarda las notas como dibujos sueltos. Prueba con otra edición del himno o mándaselo a Claude para que lo convierta.'],
   pentagramas: ['No pude separar bien los pentagramas', 'Este PDF está dibujado de una forma que la app todavía no conoce. Mándaselo a Claude para que lo agregue.'],
   nada: ['No encontré una partitura', 'Revisa que el PDF tenga pentagramas y notas, no solo letra o acordes.']
 };
+/* partituras pegadas como imagen: símbolos con imagen.js y letra con Tesseract */
+let ocr = null; const script = src => new Promise((ok, no) => { if (document.querySelector('script[data-s="' + src + '"]')) return ok(); const s = document.createElement('script'); s.src = src; s.dataset.s = src; s.onload = ok; s.onerror = () => { s.remove(); no(new Error('No se pudo cargar ' + src)); }; document.head.append(s); });
+const paso = t => { const p = $('cMsg').querySelector('.paso'); if (p) p.textContent = t; };
+async function lectorTexto() { if (ocr) return ocr; await script('tesseract.min.js'); const u = f => new URL('' + f, document.baseURI).href, w = await Tesseract.createWorker(['spa', 'eng'], 1, { workerPath: u('worker.min.js'), corePath: u('tesseract-core-simd-lstm.wasm.js'), langPath: u('.').replace(/\/\.?$/, '') }); await w.setParameters({ tessedit_pageseg_mode: '7' }); return ocr = w; }
+async function deLienzo(c, k, i, n) {
+  paso('Es una imagen: buscando las notas' + (n > 1 ? ', página ' + (i + 1) + ' de ' + n : '')); await new Promise(r => setTimeout(r, 30)); const P = Imagen.pagina(c.getContext('2d').getImageData(0, 0, c.width, c.height).data, c.width, c.height, k); if (!P) return null;
+  try { const w = P.renglones.length ? await lectorTexto() : null; for (const [j, R] of P.renglones.entries()) { paso('Leyendo la letra, renglón ' + (j + 1) + ' de ' + P.renglones.length + (n > 1 ? ', página ' + (i + 1) + ' de ' + n : '')); const T = Imagen.tira(R, P.px.sp), t = document.createElement('canvas'); t.width = T.W; t.height = T.h; const x = t.getContext('2d'), im = x.createImageData(T.W, T.h); for (let q = 0; q < T.D.length; q++) { im.data[q * 4] = im.data[q * 4 + 1] = im.data[q * 4 + 2] = T.D[q] ? 0 : 255; im.data[q * 4 + 3] = 255; } x.putImageData(im, 0, 0);
+      const d = (await w.recognize(t, {}, { blocks: true, text: true })).data; Imagen.aplicar(P, R, (d.blocks || []).flatMap(b => b.paragraphs.flatMap(p => p.lines.flatMap(l => l.words.flatMap(z => z.symbols.map(s => ({ s: s.text, x0: s.bbox.x0, x1: s.bbox.x1 }))))))); } } catch (e) { console.warn('letra', e); P.sinLetra = true; }
+  delete P.resto; delete P.renglones; return P;
+}
+async function porImagen(page, i, n) { const v0 = page.getViewport({ scale: 1 }), esc = Math.min(5, Math.sqrt(16e6 / (v0.width * v0.height))), v = page.getViewport({ scale: esc }), c = document.createElement('canvas'); c.width = Math.floor(v.width); c.height = Math.floor(v.height); await page.render({ canvasContext: c.getContext('2d', { willReadFrequently: true }), viewport: v, background: '#fff' }).promise; const P = await deLienzo(c, 1 / esc, i, n); c.width = 0; return P; }
+async function leerImagenSuelta(f) {
+  const im = await createImageBitmap(f), W = im.width, H = im.height; if (W < 900) throw Object.assign(new Error('chica'), { code: 'borrosa' }); const esc = Math.min(W < 1700 ? 2 : 1, Math.sqrt(16e6 / (W * H))), c = document.createElement('canvas'); c.width = Math.round(W * esc); c.height = Math.round(H * esc); const x = c.getContext('2d', { willReadFrequently: true }); x.fillStyle = '#fff'; x.fillRect(0, 0, c.width, c.height); x.imageSmoothingQuality = 'high'; x.drawImage(im, 0, 0, c.width, c.height);
+  const P = await deLienzo(c, 612 / c.width, 0, 1); if (!P) throw Object.assign(new Error('sin pentagramas'), { code: 'borrosa' }); return Lector.deImagen([P]);
+}
 async function recibir(f) {
-  if (!f) return; if (/^image\//.test(f.type)) return mensaje('<h2>Las imágenes no se abren aquí</h2><p>Mándale la imagen a Claude: la convierte en un archivo que esta app sí abre, y tú la revisas de oído.</p><button class="bt lleno ancho" onclick="dMsg.close()">Entendido</button>');
-  R.parar(); $('dHimnos').open && $('dHimnos').close(); mensaje('<h2>Leyendo la partitura</h2><p>' + esc(f.name) + '</p><progress></progress>');
+  if (!f) return;
+  R.parar(); $('dHimnos').open && $('dHimnos').close(); mensaje('<h2>Leyendo la partitura</h2><p>' + esc(f.name) + '</p><progress></progress><p class="paso" role="status"></p>');
   try {
     let h; if (/\.json$/i.test(f.name) || f.type === 'application/json') { h = JSON.parse(await f.text()); if (!h.voices || !h.measures) throw Object.assign(new Error(), { code: 'json' }); }
-    else { h = await Lector.leer(pdfjsLib, new Uint8Array(await f.arrayBuffer())); if (!h.title) h.title = f.name.replace(/\.pdf$/i, '').replace(/[-_]+/g, ' '); }
+    else { h = /^image\//.test(f.type) ? await leerImagenSuelta(f) : await Lector.leer(pdfjsLib, new Uint8Array(await f.arrayBuffer()), porImagen); if (!h.title) h.title = f.name.replace(/\.(pdf|png|jpe?g|webp)$/i, '').replace(/[-_]+/g, ' '); }
     const id = h.id || nuevoId(h.title), ya = todos().some(q => q.id === id), sigue = nid => { h.id = nid; guardar(h); abrir(h); resumen(h); };
     if (ya) { mensaje('<h2>Ya tienes este himno</h2><p>“' + esc(h.title) + '” está en tu lista. Si lo reemplazas, se pierden las correcciones que le hiciste.</p><button class="bt lleno ancho">Reemplazar</button><button class="bt ancho">Guardar como otro</button><button class="bt ancho">Cancelar</button>'); const b = $('cMsg').querySelectorAll('button'); b[0].onclick = () => { $('dMsg').close(); sigue(id); }; b[1].onclick = () => { $('dMsg').close(); let n = 2; while (todos().some(q => q.id === id + '-' + n)) n++; h.title += ' (' + n + ')'; sigue(id + '-' + n); }; b[2].onclick = () => $('dMsg').close(); return; }
     $('dMsg').close(); sigue(id);
@@ -971,7 +1228,7 @@ async function recibir(f) {
 }
 function resumen(h) {
   const vs = V.filter(v => h.voices[v].some(k => !k.r)).map(v => NOM[v].toLowerCase()), n = new Set(h.warnings.map(w => w.m)).size;
-  mensaje('<h2>' + esc(h.title) + '</h2><p>Leí ' + h.measures.length + ' compases, ' + (vs.length === 4 ? 'las cuatro voces' : 'estas voces: ' + vs.join(', ')) + (h.verses ? ' y ' + h.verses + (h.verses === 1 ? ' estrofa' : ' estrofas') : ', sin letra') + '. ' + (h.warnings.length ? '<b>Hay ' + n + (n === 1 ? ' compás' : ' compases') + ' por revisar.</b>' : 'Los tiempos de todos los compases cuadran.') + '</p><p>Escúchala una vez junto a la partitura original antes de compartirla.</p><button class="bt lleno ancho">Ver la partitura</button>'); $('cMsg').querySelector('button').onclick = () => $('dMsg').close();
+  mensaje('<h2>' + esc(h.title) + '</h2><p>Leí ' + h.measures.length + ' compases, ' + (vs.length === 4 ? 'las cuatro voces' : 'estas voces: ' + vs.join(', ')) + (h.verses ? ' y ' + h.verses + (h.verses === 1 ? ' estrofa' : ' estrofas') : ', sin letra') + '. ' + (h.deImagen ? 'La música venía como imagen, así que revisa también la letra. ' : '') + (h.warnings.length ? '<b>Hay ' + n + (n === 1 ? ' compás' : ' compases') + ' por revisar.</b>' : 'Los tiempos de todos los compases cuadran.') + '</p><p>Escúchala una vez junto a la partitura original antes de compartirla.</p><button class="bt lleno ancho">Ver la partitura</button>'); $('cMsg').querySelector('button').onclick = () => $('dMsg').close();
 }
 $('archivo').onchange = e => { recibir(e.target.files[0]); e.target.value = ''; };
 let arr = 0; addEventListener('dragenter', e => { e.preventDefault(); arr++; $('soltar').hidden = false; }); addEventListener('dragleave', () => { if (--arr <= 0) { arr = 0; $('soltar').hidden = true; } }); addEventListener('dragover', e => e.preventDefault()); addEventListener('drop', e => { e.preventDefault(); arr = 0; $('soltar').hidden = true; recibir(e.dataTransfer.files[0]); });
