@@ -1,5 +1,5 @@
 /* Cuatro Voces — funciona sin internet después de la primera visita */
-const V = 'cuatro-voces-7';
+const V = 'cuatro-voces-8';
 const F = ['./', 'app.js', 'estilos.css', 'h264.js', 'himnos.js', 'icono-192.png', 'icono-512.png', 'index.html', 'manifest.webmanifest', 'pdf.min.js', 'pdf.worker.min.js', 'piano.js', 'video-lib.js'];
 self.addEventListener('install', e => e.waitUntil(caches.open(V).then(c => Promise.allSettled(F.map(f => c.add(new Request(f, { cache: 'reload' }))))).then(() => self.skipWaiting())));
 self.addEventListener('activate', e => e.waitUntil(caches.keys().then(k => Promise.all(k.filter(x => x.startsWith('cuatro-voces-') && x !== V).map(x => caches.delete(x)))).then(() => self.clients.claim())));

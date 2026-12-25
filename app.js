@@ -1184,7 +1184,7 @@ const zoom = d => { const h = $('hoja'), r = ren.find(r => r.d.offsetTop + r.d.o
 $('bTema').onclick = () => ponTema(pref.tema === 'oscuro' ? (pref.claro || 'crema') : 'oscuro');
 $('bHimnos').onclick = () => { listar(); $('dHimnos').showModal(); }; $('bAbrir').onclick = $('bAbrir2').onclick = () => $('archivo').click();
 document.querySelectorAll('[data-x]').forEach(b => { b.innerHTML = ico('x'); }); document.querySelectorAll('dialog').forEach(d => d.addEventListener('click', e => { if (e.target === d && d.id !== 'dVideo') d.close(); }));
-addEventListener('keydown', e => { if (e.target.matches('input:not([type=range]):not([type=checkbox]),textarea') || document.querySelector('dialog[open]')) return; if (e.code === 'Space' && !e.target.matches('button,input')) { e.preventDefault(); play(); } else if (!e.target.matches('input') && e.key === 'ArrowLeft') compas(-1); else if (!e.target.matches('input') && e.key === 'ArrowRight') compas(1); });
+addEventListener('keydown', e => { if (e.target.matches('input:not([type=range]):not([type=checkbox]),textarea') || document.querySelector('dialog[open]')) return; if (edit && sel && (e.key === 'Delete' || e.key === 'Backspace')) { e.preventDefault(); eliminar(); return; } if (e.code === 'Space' && !e.target.matches('button,input')) { e.preventDefault(); play(); } else if (!e.target.matches('input') && e.key === 'ArrowLeft') compas(-1); else if (!e.target.matches('input') && e.key === 'ArrowRight') compas(1); });
 let rz, lastW = 0; new ResizeObserver(() => { const w = $('hoja').clientWidth; if (w === lastW) return; lastW = w; clearTimeout(rz); rz = setTimeout(dibujar, 80); }).observe($('hoja'));
 document.addEventListener('visibilitychange', () => { if (document.hidden && R.on) { R.parar(); estadoPlay(); } });
 function toast(t) { const q = $('toast'); q.textContent = t; q.classList.add('ver'); clearTimeout(toast.t); toast.t = setTimeout(() => q.classList.remove('ver'), 2600); }
@@ -1269,9 +1269,34 @@ async function hacer() {
 const DUR = [[.5, 'Corchea'], [.75, 'Corchea con puntillo'], [1, 'Negra'], [1.5, 'Negra con puntillo'], [2, 'Blanca'], [3, 'Blanca con puntillo'], [4, 'Redonda']];
 function entrarEdicion() { R.parar(); if (tono) { tono = 0; } panel(false); edit = true; undo = []; base = JSON.parse(JSON.stringify(base)); $('barra').hidden = true; $('editor').hidden = false; const w = (base.warnings || []).find(q => q.v || q.m); sel = null; if (w) { const v = w.v || 'S', i = base.voices[v].findIndex(k => k.m === w.m); if (i >= 0) { sel = { v, i }; if (pref.voz !== 'all' && pref.voz !== v) pref.voz = v; } } aplicar(); pintaControles(); pintaEditor(); if (sel) { const q = document.querySelector('.sel'); q && q.scrollIntoView({ block: 'center' }); } }
 function salirEdicion(callado) { if (!edit) return; edit = false; sel = null; $('barra').hidden = false; $('editor').hidden = true; if (!callado) { aplicar(); pintaControles(); } }
-function cambio(fn) { undo.push(JSON.stringify(base)); fn(); revisar(); guardar(base); aplicar(); pintaControles(); pintaEditor(); }
+function cambio(fn) { undo.push({ b: JSON.stringify(base), s: sel && { ...sel } }); fn(); revisar(); guardar(base); aplicar(); pintaControles(); pintaEditor(); }
+/* quitar la nota o el silencio elegido: lo que sigue en el compás se recorre a su lugar */
+function eliminar() {
+  if (!sel || !base.voices[sel.v][sel.i]) return; const { v, i } = sel, k = base.voices[v][i];
+  if (!V.some(o => base.voices[o].some(q => q !== k && q.m === k.m))) { toast('Es lo único que hay en este compás, no se puede eliminar.'); return; }
+  const que = k.r ? 'Silencio eliminado' : 'Nota eliminada';
+  cambio(() => {
+    const N = base.voices[v], a = N[i-1], b = N[i+1];
+    if (k.ss && !k.se && b && !b.r) { if (b.se) delete b.se; else b.ss = true; }
+    if (k.se && !k.ss && a && !a.r) { if (a.ss) delete a.ss; else a.se = true; }
+    if (a && a.tie && !(b && !b.r && k.tie && b.p === a.p)) delete a.tie;
+    // la sílaba pasa a la nota siguiente si ninguna otra voz la tiene
+    if (k.l && b && !b.r && b.m === k.m && !(b.l && b.l.some(Boolean)) && !V.some(o => o !== v && base.voices[o].some(q => !q.r && q.l && q.l.some(Boolean) && Math.abs(q.t - k.t) < 1e-6))) b.l = k.l;
+    N.splice(i, 1); let t = base.measures[k.m].t; N.filter(q => q.m === k.m).forEach(q => { q.t = Math.round(t * 1e4) / 1e4; t += q.d; });
+    const j = N[i] && N[i].m === k.m ? i : i && N[i-1].m === k.m ? i - 1 : -1; sel = j < 0 ? null : { v, i: j };
+  });
+  toast(que);
+}
+/* si todas las voces ya coinciden, el compás toma esa duración y se recorre lo que sigue */
+function cuadrarCompases() {
+  const M = base.measures, R4 = x => Math.round(x * 1e4) / 1e4; M.forEach((m, i) => {
+    const s = V.map(v => base.voices[v].filter(k => k.m === i)).filter(N => N.length).map(N => N.reduce((a, k) => a + k.d, 0)); if (!s.length || s.some(x => Math.abs(x - s[0]) > 1e-6) || Math.abs(s[0] - m.d) < 1e-6 || Math.abs(m.d - m.expected) < 1e-6) return;
+    const dif = s[0] - m.d; m.d = R4(s[0]); for (let j = i + 1; j < M.length; j++) M[j].t = R4(M[j].t + dif); V.forEach(v => base.voices[v].forEach(k => { if (k.m > i) k.t = R4(k.t + dif); })); base.length = R4(base.length + dif);
+  });
+}
 function revisar() {
-  const viejos = (base.warnings || []).filter(w => !w.q && !(sel && w.m === base.voices[sel.v][sel.i].m && w.v !== '')).filter(w => !/tiempos/.test(w.t)), nuevos = []; const M = base.measures, f = x => String(Math.round(x * 100) / 100);
+  cuadrarCompases();
+  const viejos = (base.warnings || []).filter(w => !w.q && !(sel && w.m === base.voices[sel.v][sel.i].m && w.v !== '')).filter(w => !/tiempos/.test(w.t) || w.v === '' && base.measures[w.m] && Math.abs(base.measures[w.m].d - base.measures[w.m].expected) > 1e-6), nuevos = []; const M = base.measures, f = x => String(Math.round(x * 100) / 100);
   M.forEach((m, i) => { const s = {}; V.forEach(v => { const N = base.voices[v].filter(k => k.m === i); if (N.length) s[v] = N.reduce((a, k) => a + k.d, 0); }); V.forEach(v => { if (v in s && Math.abs(s[v] - m.d) > 1e-6) nuevos.push({ m: i, v, t: 'Esta voz suma ' + f(s[v]) + ' tiempos y el compás dura ' + f(m.d) + '.', q: 1 }); }); });
   base.warnings = [...viejos.filter(w => !nuevos.some(n => n.m === w.m && n.v === w.v)), ...nuevos].sort((a, b) => a.m - b.m);
 }
@@ -1281,10 +1306,11 @@ function pintaEditor() {
     const N = base.voices[sel.v], recal = q => { q.p = Lector.midiOf(q.dia, q.alt); }, suena = () => { const q = base.voices[sel.v][sel.i]; if (!q.r) R.suelta([[q.p]], .8); };
     const a = fila(); if (!k.r) { bt(a, 'Subir', () => { cambio(() => { k.dia++; k.alt = P.keyAlt(k.dia % 7, base.fifths); recal(k); }); suena(); }); bt(a, 'Bajar', () => { cambio(() => { k.dia--; k.alt = P.keyAlt(k.dia % 7, base.fifths); recal(k); }); suena(); }); [[-1, '♭', 'Bemol'], [0, '♮', 'Natural'], [1, '♯', 'Sostenido']].forEach(([x, t, l]) => bt(a, t, () => { cambio(() => { k.alt = x; recal(k); }); suena(); }, k.alt === x, l)); }
     bt(a, k.r ? 'Poner nota' : 'Hacer silencio', () => cambio(() => { if (k.r) { delete k.r; const prev = N.slice(0, sel.i).reverse().find(q => !q.r) || N.find(q => !q.r); k.dia = prev ? prev.dia : 30; k.alt = P.keyAlt(k.dia % 7, base.fifths); recal(k); } else { k.r = true; delete k.l; delete k.b; delete k.tie; delete k.ss; delete k.se; } }));
+    bt(a, k.r ? 'Eliminar silencio' : 'Eliminar nota', eliminar).classList.add('quita');
     const b = fila(); DUR.forEach(([d, t]) => { const c = document.createElement('canvas'), z = 2; c.width = 26 * z; c.height = 32 * z; c.style.cssText = 'width:26px;height:32px;display:block'; const q = bt(b, '', () => cambio(() => { k.d = d; if (d === 1 || d >= 2 || d === 1.5) delete k.b; let t = N.find(x => x.m === k.m).t; N.filter(x => x.m === k.m).forEach(x => { x.t = Math.round(t * 1e4) / 1e4; t += x.d; }); if (k.dots) delete k.dots; }), k.d === d, t); q.append(c); const x = c.getContext('2d'), f = P.figura(d), G = GLIFOS.m; x.fillStyle = x.strokeStyle = k.d === d ? colores().sobre : colores().ink; x.scale(z, z); x.translate(6, 26); x.scale(6, 6); x.fill(new Path2D(G[f.h][1])); if (f.h !== 'h0') { x.lineWidth = .16; x.beginPath(); x.moveTo(1.1, -.15); x.lineTo(1.1, -3.5); x.stroke(); } if (f.f) { x.save(); x.translate(1.05, -3.5); x.fill(new Path2D(G.f1u[1])); x.restore(); } if (f.dots) { x.translate(1.6, -.5); x.fill(new Path2D(G.dot[1])); } });
     if (base.verses && !k.r) { const c = fila(), s = k.l && k.l[estrofa], i = el('<input type="text" aria-label="Sílaba" placeholder="Sílaba de la estrofa ' + (estrofa + 1) + '">'); i.value = s ? s.s + (s.h ? '-' : '') : ''; i.onchange = () => cambio(() => { const x = i.value.trim(), val = x ? (/-$/.test(x) ? { s: x.slice(0, -1), h: 1 } : { s: x }) : null; V.forEach(v => { const q = base.voices[v].find(q => !q.r && Math.abs(q.t - k.t) < 1e-6); if (q) { q.l = q.l || Array(base.verses).fill(null); q.l[estrofa] = val; } }); }); c.append(i); }
   }
-  const z = fila(); const t = el('<input type="text" aria-label="Título del himno">'); t.value = base.title; t.onchange = () => { cambio(() => { base.title = t.value.trim() || base.title; }); $('tTitulo').textContent = base.title; }; if (!k) z.append(t); const ub = bt(z, 'Deshacer', () => { if (undo.length) { base = JSON.parse(undo.pop()); guardar(base); aplicar(); pintaControles(); pintaEditor(); $('tTitulo').textContent = base.title; } }); ub.disabled = !undo.length; if ((base.warnings || []).length) bt(z, 'Ya lo revisé', () => cambio(() => { const m = k ? k.m : null; base.warnings = m === null ? [] : base.warnings.filter(w => w.m !== m); base.ok = 1; })); const f = bt(z, 'Terminar', () => salirEdicion()); f.classList.add('lleno');
+  const z = fila(); const t = el('<input type="text" aria-label="Título del himno">'); t.value = base.title; t.onchange = () => { cambio(() => { base.title = t.value.trim() || base.title; }); $('tTitulo').textContent = base.title; }; if (!k) z.append(t); const ub = bt(z, 'Deshacer', () => { if (undo.length) { const u = undo.pop(); base = JSON.parse(u.b); sel = u.s; guardar(base); aplicar(); pintaControles(); pintaEditor(); $('tTitulo').textContent = base.title; } }); ub.disabled = !undo.length; if ((base.warnings || []).length) bt(z, 'Ya lo revisé', () => cambio(() => { const m = k ? k.m : null; base.warnings = m === null ? [] : base.warnings.filter(w => w.m !== m); base.ok = 1; })); const f = bt(z, 'Terminar', () => salirEdicion()); f.classList.add('lleno');
 }
 $('bEditar').onclick = entrarEdicion;
 

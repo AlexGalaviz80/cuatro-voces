@@ -57,6 +57,7 @@ input[type=range]{accent-color:var(--voz);width:100%;min-width:0;height:30px;mar
 #revisar{list-style:none;margin:0;padding:0}#revisar button{width:100%;text-align:left;background:none;border:0;border-left:4px solid #e07a00;padding:8px 12px;margin-top:6px}
 #editor{background:var(--panel);border-top:3px solid var(--voz);padding:10px 12px calc(10px + env(safe-area-inset-bottom))}
 #editor .fila{flex-wrap:wrap;min-height:0;margin-bottom:8px}#editor .bt{padding:0 12px}#editor .bt[aria-pressed=true]{background:var(--voz);color:var(--sobre);border-color:var(--voz)}
+#editor .quita{color:#b3261e;border-color:currentColor}[data-tema=oscuro] #editor .quita{color:#ff9a92}
 #editor input[type=text]{height:44px;border:1.5px solid var(--linea);border-radius:8px;background:var(--campo);padding:0 10px;flex:1;min-width:90px;font-family:Alegreya,serif;font-size:19px}
 .asa{display:flex;justify-content:space-between;align-items:center;position:sticky;top:0;background:var(--panel);padding:8px 0;z-index:1;font-size:20px}
 dialog{border:0;border-radius:14px;padding:0 18px 18px;width:min(520px,calc(100vw - 24px));max-height:min(86dvh,800px);background:var(--panel);color:inherit;overflow:auto}
